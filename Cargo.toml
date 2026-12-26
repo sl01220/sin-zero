@@ -1,0 +1,18 @@
+[package]
+name = "sin-zero"
+version = "0.3.10"
+edition = "2024"
+publish = false
+
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[workspace]

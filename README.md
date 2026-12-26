@@ -1,0 +1,53 @@
+# Sin Zero
+
+A music player for the M5Stack CardputerZero, with 3D sound for headphones and endless music made on the device.
+
+| | | |
+|---|---|---|
+| ![Player](docs/ring.png) | ![ENDLESS playing](docs/focus.png) | ![Song folders](docs/menu-songs.png) |
+| ![Songs](docs/songs.png) | ![ENDLESS](docs/endless.png) | ![3D sound](docs/set-3d.png) |
+
+## What it does
+
+- **Plays your music** from `~/Music`, sorted into your folders, with search. Every song is rated for sound quality and for how well it suits 3D.
+- **3D sound:** songs sound as if speakers stood around you in a room, or as if the music walked around you. For headphones.
+- **ENDLESS:** focus, lo-fi, calm and sleep music that is made while it plays, with rain, sea, noise and drums to mix in. The page says what research does and doesn't show about each one.
+- **EQ and more:** bass, warmth, speed, pitch, stereo width, loudness, and sound tests from 20 Hz to 20 kHz.
+- **Battery saver:** with the screen off and no plug, unused Wi-Fi and Bluetooth rest until the screen comes back.
+
+## Keys
+
+| Key | Does |
+|---|---|
+| Q | play, pause |
+| W, E | song before, next song |
+| Z, C | 10 seconds back, forward |
+| S, D, A | quieter, louder, mute |
+| 1, 2, 3 | 3D off, room, spin |
+| Tab | menu |
+| L, G | songs, search in the songs |
+| M | ENDLESS |
+| B | next look |
+| O | screen off |
+| K | back to the player |
+| H | help: all keys |
+| Esc, held | close |
+
+## Install
+
+```sh
+sudo apt install ./sin-zero_VERSION_arm64.deb
+```
+
+## Build
+
+Needs Rust with the target `aarch64-unknown-linux-musl`, and `dpkg-deb`.
+
+```sh
+./build-deb.sh
+cargo test --release
+```
+
+## Licence
+
+MIT, see `LICENSE`. The fonts, the drum sounds and the ear measurements have their own licences, in `LICENSES/`.

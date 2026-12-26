@@ -1,0 +1,4 @@
+The drum sounds are made from the stargate-sample-pack, released under
+CC0 1.0 Universal (public domain dedication).
+https://github.com/stargatedaw/stargate-sample-pack
+https://creativecommons.org/publicdomain/zero/1.0/

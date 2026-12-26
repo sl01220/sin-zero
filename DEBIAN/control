@@ -1,0 +1,13 @@
+Package: sin-zero
+Version: 0.3.10
+Architecture: arm64
+Maintainer: sl01220 <273751795+sl01220@users.noreply.github.com>
+Depends: ffmpeg, pulseaudio-utils
+Section: APPLaunch
+Priority: optional
+Homepage: https://github.com/sl01220
+Description: Music player with 3D sound for headphones
+ Plays the songs in your Music folder as if speakers stood around you, in
+ three rooms, or walked around you. EQ, sound tests, and endless music that
+ is made on the device: focus, lo-fi, calm and sleep, with rain or noise.
+ Rates every song for sound quality and for how well it suits 3D.

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Sin Zero
+Comment=Music in a room around you
+Exec=/usr/share/APPLaunch/bin/sin-zero
+Icon=share/images/sin-zero.png
+Terminal=false
+X-Gh0st-Screen=any

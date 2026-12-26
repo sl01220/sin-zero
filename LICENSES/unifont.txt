@@ -1,0 +1,4 @@
+Letters that the other fonts lack are from GNU Unifont 16.0.02,
+Copyright (C) 1998-2024 Roman Czyborra, Paul Hardy and others,
+used under the SIL Open Font License, Version 1.1 (see jersey-OFL.txt for its text).
+https://unifoundry.com/unifont/
