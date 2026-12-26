@@ -25,7 +25,7 @@ use std::ops::Range;
 pub const W: usize = 320;
 pub const H: usize = 170;
 pub type Rgb = [u8; 3];
-type P = (f32, f32);
+pub type P = (f32, f32);
 
 /// What the ring turns into.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -35,10 +35,10 @@ pub enum Look { Ring, Disc, Lines }
 pub struct Load { pub ready_at: Option<f32>, pub progress: Option<f32>, pub look: Look }
 
 /// Seconds between the layers: most of a picture.
-const LAG: f32 = 0.024;
+pub const LAG: f32 = 0.024;
 /// The blow, the end of the intro, and how long the ring takes to the middle.
-const HIT: f32 = 0.78;
-const INTRO: f32 = 1.16;
+pub const HIT: f32 = 0.78;
+pub const INTRO: f32 = 1.16;
 const MOVE: f32 = 0.40;
 /// When the number comes, the ring is almost there.
 const COUNT: f32 = INTRO + 0.27;
@@ -51,7 +51,7 @@ const CUT: f32 = 0.72;
 const RISE: f32 = 0.15;
 
 /// The player's looks in silence, from looks.rs. The ring: its middle, and from 44 to 50 pixels.
-const HOME: P = (160.0, 78.0);
+pub const HOME: P = (160.0, 78.0);
 /// The disc: its middle, size, sine and cosine of its tilt, how many spikes, where they stand and how long they are,
 /// and how far its layers are apart.
 const DISC: P = (160.5, 80.5);
@@ -102,32 +102,32 @@ const DIGITS: [(i32, [u32; 25]); 10] = [
 /// From one digit to the next, the same for all, so nothing wobbles.
 const STEP: i32 = 20;
 
-fn span(t: f32, a: f32, b: f32) -> f32 { ((t - a) / (b - a)).clamp(0.0, 1.0) }
-fn mix(a: f32, b: f32, k: f32) -> f32 { if k == 1.0 { b } else { a + (b - a) * k } }
-fn mix2(a: P, b: P, k: f32) -> P { (mix(a.0, b.0, k), mix(a.1, b.1, k)) }
+pub fn span(t: f32, a: f32, b: f32) -> f32 { ((t - a) / (b - a)).clamp(0.0, 1.0) }
+pub fn mix(a: f32, b: f32, k: f32) -> f32 { if k == 1.0 { b } else { a + (b - a) * k } }
+pub fn mix2(a: P, b: P, k: f32) -> P { (mix(a.0, b.0, k), mix(a.1, b.1, k)) }
 /// Quick, then settling.
-fn out(u: f32) -> f32 { let k = 1.0 - u; 1.0 - k * k * k }
-fn soft(u: f32) -> f32 { u * u * (3.0 - 2.0 * u) }
+pub fn out(u: f32) -> f32 { let k = 1.0 - u; 1.0 - k * k * k }
+pub fn soft(u: f32) -> f32 { u * u * (3.0 - 2.0 * u) }
 /// Quick, a little too far, then back.
-fn back(u: f32, s: f32) -> f32 { let k = u - 1.0; 1.0 + (s + 1.0) * k * k * k + s * k * k }
+pub fn back(u: f32, s: f32) -> f32 { let k = u - 1.0; 1.0 + (s + 1.0) * k * k * k + s * k * k }
 /// What a blow leaves behind, q seconds after it.
-fn kick(q: f32, fade: f32) -> f32 { if q < 0.0 { 0.0 } else { (-fade * q).exp() } }
+pub fn kick(q: f32, fade: f32) -> f32 { if q < 0.0 { 0.0 } else { (-fade * q).exp() } }
 /// How far the ring has turned: it starts softly when the name stands and goes on calmly.
 fn roll(t: f32) -> f32 { let q = (t - INTRO + 0.2).max(0.0); 0.09 * q * q / (q + 0.4) }
 /// How much of its wobble the ring keeps while the app loads. It breathes.
 fn calm(t: f32) -> f32 { 0.34 + 0.07 * ((t - INTRO - MOVE).max(0.0) * 1.7).sin() }
 
 /// One layer of the ring: size (1 is the player's), how much of its wobble, how thick, how far turned.
-struct Hoop { at: P, size: f32, wild: f32, wall: f32, turn: f32 }
+pub struct Hoop { pub at: P, pub size: f32, pub wild: f32, pub wall: f32, pub turn: f32 }
 /// One layer of the waves: middle, direction, half length, swing, half thickness, where the waves are.
-struct Wave { at: P, angle: f32, half: f32, swing: f32, thick: f32, run: f32 }
+pub struct Wave { pub at: P, pub angle: f32, pub half: f32, pub swing: f32, pub thick: f32, pub run: f32 }
 /// Where in the start it is; the seconds count from the beginning of that part.
 #[derive(Clone, Copy, PartialEq)]
 enum Part { Intro, Move(f32), Hold, End(f32) }
 /// The number: what is told and shown, its digits, and when each last changed.
 struct Count { told: f32, shown: f32, since: Option<f32>, digits: [Option<u8>; 3], changed: [f32; 3], at: f32 }
 
-pub struct Start { jump: f32, left: Option<f32>, count: Count, calm: bool, px: Vec<Rgb>, cover: Vec<f32>, reach: (usize, usize, usize, usize), ways: Vec<P>, edge: Vec<P> }
+pub struct Start { jump: f32, left: Option<f32>, count: Count, calm: bool, /** The picture under the pen, for intro.rs. */ pub px: Vec<Rgb>, cover: Vec<f32>, reach: (usize, usize, usize, usize), ways: Vec<P>, edge: Vec<P> }
 impl Default for Start { fn default() -> Start { Start::new() } }
 impl Start {
     pub fn new() -> Start {
@@ -291,7 +291,7 @@ impl Start {
     }
 
     /// Three waves; they close to one straight line at both ends.
-    fn wave(&mut self, k: usize, w: &Wave) {
+    pub fn wave(&mut self, k: usize, w: &Wave) {
         const N: usize = 56;
         if w.half < 0.5 { return; }
         let n = ((w.half * 0.6) as usize).clamp(20, N); let last = (n - 1) as f32; // points, no more than it needs
@@ -309,14 +309,14 @@ impl Start {
         }
     }
     /// A line of even thickness, as an outline: along one side and back along the other.
-    fn stroke(&mut self, p: &[P], half: f32) {
+    pub fn stroke(&mut self, p: &[P], half: f32) {
         let n = p.len(); let mut was = None;
         let sides = |i: usize| { let (a, b) = (p[i.max(1) - 1], p[(i + 1).min(n - 1)]); let (x, y) = (b.0 - a.0, b.1 - a.1); let l = half / (x * x + y * y).sqrt().max(1e-3); let (x, y) = (-y * l, x * l); ((p[i].0 + x, p[i].1 + y), (p[i].0 - x, p[i].1 - y)) };
         for i in 0..n { let (a, b) = sides(i); if let Some((c, d)) = was { self.side(a, c); self.side(d, b); } else { self.side(a, b); } was = Some((a, b)); }
         if let Some((a, b)) = was { self.side(b, a); }
     }
     /// The ring of layer k: its outer edge one way, the inner one the other.
-    fn hoop(&mut self, h: &Hoop, k: usize) {
+    pub fn hoop(&mut self, h: &Hoop, k: usize) {
         if h.size < 0.02 { return; }
         let p = &RING[k]; let mean = p.iter().sum::<f32>() / 12.0;
         let bump = |a: f32| { let a = a - a.floor(); let v = a.min(1.0 - a) * 22.0; let i = (v as usize).min(10); p[i] + (p[i + 1] - p[i]) * soft(v - i as f32) };
@@ -344,7 +344,7 @@ impl Start {
         }
     }
     /// Adds one side of an outline: how much of each pixel lies right of it.
-    fn side(&mut self, a: P, b: P) {
+    pub fn side(&mut self, a: P, b: P) {
         let (dir, a, b) = if a.1 < b.1 { (1.0, a, b) } else { (-1.0, b, a) };
         let (y0, y1) = (a.1.max(0.0), b.1.min(H as f32)); if y1 <= y0 { return; }
         let slope = (b.0 - a.0) / (b.1 - a.1); let (r0, r1) = (y0 as usize, (y1.ceil() as usize).min(H));
@@ -365,11 +365,20 @@ impl Start {
         *r = (r.0.min(r0), r.1.max(r1), r.2.min(l), r.3.max(q));
     }
     /// Turns the outlines collected so far into layer k.
-    fn pour(&mut self, k: usize) {
+    pub fn pour(&mut self, k: usize) {
         let (top, end, l, r) = std::mem::replace(&mut self.reach, (H, 0, W, 0)); let r = (r + 2).min(W + 2); if top >= end { return; }
         for y in top..end {
-            let mut sum = 0.0; let row = &mut self.cover[y * (W + 2) + l..y * (W + 2) + r];
-            for (c, o) in row.iter_mut().zip(&mut self.px[y * W + l..(y + 1) * W]) { sum += *c; o[k] = o[k].max((sum.abs().min(1.0) * 255.5) as u8); }
+            let mut sum = 0.0f32; let row = &mut self.cover[y * (W + 2) + l..y * (W + 2) + r];
+            for (c, o) in row.iter_mut().zip(&mut self.px[y * W + l..(y + 1) * W]) { if *c == 0.0 && sum.abs() < 1e-3 { continue; } sum += *c; o[k] = o[k].max((sum.abs().min(1.0) * 255.5) as u8); }
+            row.fill(0.0);
+        }
+    }
+    /// The same, but it takes away what layer k has there.
+    pub fn wipe(&mut self, k: usize) {
+        let (top, end, l, r) = std::mem::replace(&mut self.reach, (H, 0, W, 0)); let r = (r + 2).min(W + 2); if top >= end { return; }
+        for y in top..end {
+            let mut sum = 0.0f32; let row = &mut self.cover[y * (W + 2) + l..y * (W + 2) + r];
+            for (c, o) in row.iter_mut().zip(&mut self.px[y * W + l..(y + 1) * W]) { if *c == 0.0 && sum.abs() < 1e-3 { continue; } sum += *c; o[k] = o[k].min(((1.0 - sum.abs().min(1.0)) * 255.5) as u8); }
             row.fill(0.0);
         }
     }
@@ -389,7 +398,7 @@ impl Start {
     }
     /// Takes the grey out and lays the picture over what is there; where the player is not shown yet, it is black.
     /// plain: by the rule of looks.rs.
-    fn finish(&self, px: &mut [Rgb], plain: bool, shown: impl Fn(f32, f32) -> bool) {
+    pub fn finish(&self, px: &mut [Rgb], plain: bool, shown: impl Fn(f32, f32) -> bool) {
         for (y, (o, p)) in px.chunks_exact_mut(W).zip(self.px.chunks_exact(W)).enumerate() { for (x, (o, &p)) in o.iter_mut().zip(p).enumerate() {
             if *o != [0; 3] && !shown(x as f32 + 0.5, y as f32 + 0.5) { *o = [0; 3]; }
             if p == [0; 3] { continue; }

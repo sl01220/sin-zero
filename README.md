@@ -4,11 +4,13 @@ A music player for the M5Stack CardputerZero, with 3D sound for headphones and e
 
 ![The first start of Sin Zero: headphones, looks, 3D sound, ENDLESS, EQ and search](docs/intro.gif)
 
-*The intro for the very first start. It comes with one of the next versions.*
+*The intro of the very first start. It is there again any time: H, then Enter.*
 
 ## What it does
 
 - **Plays your music** from `~/Music`, sorted into your folders, with search. Every song is rated for sound quality and for how well it suits 3D.
+- **Plays:** MP3, M4A, AAC, FLAC, ALAC, WAV, AIFF, OGG, OPUS, WMA, APE, WavPack, TTA, Musepack, DSD (DSF, DFF), AC3, M4B, MKA, WebM, and MP4 without a picture.
+- **Remembers:** the last song waits at the place where you left it. Q or Space goes on.
 - **3D sound:** songs sound as if speakers stood around you in a room, or as if the music walked around you. For headphones.
 - **ENDLESS:** focus, lo-fi, calm and sleep music that is made while it plays, with rain, sea, noise and drums to mix in. The page says what research does and doesn't show about each one.
 - **EQ and more:** bass, warmth, speed, pitch, stereo width, loudness, and sound tests from 20 Hz to 20 kHz.
@@ -37,8 +39,8 @@ Press B while a song plays: ring, disc or lines.
 | ![ENDLESS](docs/endless.png) | ![3D sound](docs/3d.png) | ![EQ](docs/eq.png) |
 | **Tone** | **Sound tests** | **Hearing range** |
 | ![Tone](docs/tone.png) | ![Sound tests](docs/tests.png) | ![Hearing range](docs/hearing.png) |
-| **Settings** | **All keys** | |
-| ![Settings](docs/settings.png) | ![All keys](docs/help.png) | |
+| **Settings** | **All keys** | **Song number** |
+| ![Settings](docs/settings.png) | ![All keys](docs/help.png) | ![A song number being typed](docs/number.png) |
 
 ## Keys
 
@@ -48,11 +50,11 @@ Press B while a song plays: ring, disc or lines.
 | W, E | song before, next song |
 | Z, C | 10 seconds back, forward |
 | S, D, A | quieter, louder, mute |
-| 1, 2, 3 | 3D off, room, spin |
+| 0 to 9 | type the number of a song in its folder, Enter goes there at once |
 | Tab | menu |
 | L, G | songs, search in the songs |
 | M | ENDLESS |
-| B | next look |
+| B or V | next look |
 | O | screen off |
 | K | back to the player |
 | H | help: all keys |

@@ -10,7 +10,7 @@ pub struct Info { pub size: u64, pub kbps: u32, pub secs: u32, pub top: u32, pub
     pub title: String, pub artist: String }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Sort { File, Sound, Room, Rate, Moves, Bass, Loud, Length, Newest, Title }
-pub const SORTS: [(Sort, &str); 10] = [(Sort::File, "File name"), (Sort::Sound, "Best sound"), (Sort::Room, "Best in 3D"), (Sort::Rate, "Bit rate"), (Sort::Moves, "Most dynamic"), (Sort::Bass, "Most bass"), (Sort::Loud, "Loudest"), (Sort::Length, "Longest"), (Sort::Newest, "Newest"), (Sort::Title, "Title")];
+pub const SORTS: [(Sort, &str); 10] = [(Sort::File, "Album order"), (Sort::Sound, "Best sound"), (Sort::Room, "Best in 3D"), (Sort::Rate, "Bit rate"), (Sort::Moves, "Most dynamic"), (Sort::Bass, "Most bass"), (Sort::Loud, "Loudest"), (Sort::Length, "Longest"), (Sort::Newest, "Newest"), (Sort::Title, "A to Z")];
 
 /// Straight lines through points.
 fn line(v: f32, p: &[(f32, f32)]) -> f32 {
@@ -126,8 +126,8 @@ pub fn keep(all: std::sync::Arc<std::sync::Mutex<HashMap<String, Info>>>, fresh:
     }
     if new % 10 != 0 { save(); }
 }
-/// The order that was saved. The first one was called Folder until 0.3.7.
-pub fn saved(t: &str) -> usize { let t = t.trim(); SORTS.iter().position(|s| s.1 == t || t == "Folder" && s.0 == Sort::File).unwrap_or(0) }
+/// The order that was saved. The first one was called Folder until 0.3.7 and File name until 0.3.11, the last one Title.
+pub fn saved(t: &str) -> usize { let t = t.trim(); SORTS.iter().position(|s| s.1 == t || matches!(t, "Folder" | "File name") && s.0 == Sort::File || t == "Title" && s.0 == Sort::Title).unwrap_or(0) }
 /// The value a list shows for a song, and the number it is sorted by (bigger first).
 pub fn value(s: Sort, i: Option<&Info>) -> (f32, String) {
     let Some(i) = i.filter(|i| i.secs > 0) else { return (-1e9, "...".into()) };
@@ -162,6 +162,11 @@ mod tests {
         assert_eq!(full.top, 20000);
         assert!(full.side < 0.01 && full.alike > 0.99 && wide.side > 0.4 && wide.alike < 0.3);
         assert!(loud.clip > 20.0 && loud.sound() + 20 < full.sound() && wide.room() > full.room() + 50);
+    }
+    #[test]
+    fn old_words_for_the_order_still_work() {
+        for (t, s) in [("Folder", Sort::File), ("File name\n", Sort::File), ("Title", Sort::Title), ("Newest", Sort::Newest), ("", Sort::File)] { assert!(SORTS[saved(t)].0 == s, "{t}"); }
+        for (i, s) in SORTS.iter().enumerate() { assert_eq!(saved(s.1), i); }
     }
     #[test]
     fn saved_and_loaded() {

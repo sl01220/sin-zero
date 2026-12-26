@@ -9,9 +9,12 @@ impl Mixer {
     pub fn new() -> Mixer {
         let ((ask, asked), (tell, got), (say, port)) = (channel(), channel(), channel());
         let work = std::thread::spawn(move || while let Ok(a) = asked.recv() {
-            let all: Vec<_> = std::iter::once(a).chain(asked.try_iter()).collect(); let (v, m, read) = last(all.iter().copied());
+            let mut all: Vec<_> = std::iter::once(a).chain(asked.try_iter()).collect();
+            // the app fades out first: 0.12 s, and as long until that is heard. If the user thinks better of it, nothing happens
+            if last(all.iter().copied()).1 == Some(true) { std::thread::sleep(std::time::Duration::from_millis(280)); all.extend(asked.try_iter()); }
+            let (v, m, read) = last(all.iter().copied());
             if let Some(m) = m { set_mute(m); } if let Some(v) = v { set_volume(v); }
-            if all.contains(&Ask::Port) { let _ = say.send(speaker()); }
+            if all.contains(&Ask::Port) { let s = speaker(); eprintln!("test: heard {}", if s { "from the speaker" } else { "in headphones" }); let _ = say.send(s); }
             if read { let _ = tell.send((volume(), muted())); }
         });
         Mixer { ask: Some(ask), got, port, work: Some(work) }

@@ -123,7 +123,7 @@ impl Composer {
             if self.mix[2] > 0.02 && !matches!(k, Kind::Focus | Kind::Lofi) { self.play(Tone::Bass, low, 0.2 * self.mix[2], 0.0, 0); }
         }
         let mut swing = ease(&mut self.rng, 90);
-        if k == Kind::Lofi && s % 2 == 1 { swing += (self.len as f32 * SWING) as usize; }
+        if k == Kind::Lofi && s % 2 == 1 { swing += self.beat.late(self.len); }
         if k == Kind::Lofi {
             // soft chords on the electric piano, a little rolled, and a round bass with the kick
             let c = self.chords[(s / hold % 4) as usize] as i32; let low = 33 + (self.note(c) - 33).rem_euclid(12);
@@ -215,60 +215,12 @@ impl Voice {
     }
 }
 
-/// How late every second step comes, as a part of a step.
-const SWING: f32 = 0.24;
-pub const KITS: [&str; 4] = ["Dusty", "Soft", "Tape", "Room"];
-struct Hit { sound: usize, at: usize, amp: f32, wait: usize }
-/// Lo-fi drums that write themselves: kick, snare, and a hi-hat for those who want one.
-pub struct Beat { rng: Rng, sound: Vec<Vec<f32>>, pub kit: usize, /** How loud the hi-hat is, and the rest. */ pub hat: f32, pub drum: f32, base: [[bool; 16]; 4], bar: [[f32; 16]; 4], hits: Vec<Hit> }
-/// How likely each step is, 0 to 9: kicks, snare, soft ghost snare, hat. Nine means always.
-const KICKS: [&[u8; 16]; 4] = [b"9000000400700000", b"9000000005700020", b"9002000400700000", b"9000000200900040"];
-const REST: [&[u8; 16]; 3] = [b"0000900000009000", b"0000000201000003", b"9080908190809082"];
-impl Beat {
-    fn new(seed: u32) -> Beat {
-        let mut t = &include_bytes!("../assets/drums.bin")[..]; let mut sound = vec![];
-        while t.len() > 4 { let n = u32::from_le_bytes(t[..4].try_into().unwrap()) as usize * 2; sound.push(t[4..4 + n].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect()); t = &t[4 + n..]; }
-        let mut b = Beat { rng: Rng::new(seed), sound, kit: 0, hat: 0.0, drum: 1.0, base: [[false; 16]; 4], bar: [[0.0; 16]; 4], hits: Vec::with_capacity(16) };
-        b.fresh(1.0); b
-    }
-    fn fresh(&mut self, part: f32) {
-        let k = KICKS[self.rng.n(KICKS.len())];
-        for (v, p) in [k, REST[0], REST[1], REST[2]].into_iter().enumerate() { for i in 0..16 { if self.rng.yes(part) { let c = (p[i] - b'0') as f32 / 9.0; self.base[v][i] = self.rng.yes(c); } } }
-    }
-    /// Eight bars at a time: the same groove, small changes, a soft fill at the end.
-    fn step(&mut self, s: u64, len: usize) {
-        let (i, n) = ((s % 16) as usize, s / 16);
-        if i == 0 {
-            let at = n % 8;
-            if at == 0 && n > 0 { self.fresh(if n % 32 == 0 { 1.0 } else { 0.35 }); }
-            self.bar = self.base.map(|v| v.map(|x| x as u8 as f32));
-            if at % 2 == 1 { let i = 1 + self.rng.n(15); if i % 4 != 0 { self.bar[0][i] = 1.0 - self.bar[0][i]; } let i = [2, 7, 9, 11, 15][self.rng.n(5)]; self.bar[2][i] = 1.0; }
-            if at == 7 { for (i, p) in [(10, 0.4), (13, 0.5), (14, 0.7), (15, 0.6)] { if self.rng.yes(p) { self.bar[1][i] = 0.35 + 0.03 * i as f32 / 2.0; } } }
-            // now and then the kick leaves room before the beat changes
-            if n % 32 == 31 { self.bar[0] = [0.0; 16]; }
-        }
-        // played by a relaxed hand: late off-beats, snare a touch behind
-        let late = if i % 2 == 1 { len as f32 * SWING } else { 0.0 };
-        for v in 0..4 { let a = self.bar[v][i]; if a > 0.0 && self.hits.len() < 24 {
-            let (sound, amp, drag) = match v { 0 => (0, if i == 0 { 1.0 } else { 0.85 }, 0.0), 1 => (1, 0.9, 0.012), 2 => (1, if self.bar[1][i] > 0.0 { 0.0 } else { 0.16 }, 0.008), _ => (2, if self.hat == 0.0 { 0.0 } else if i % 4 == 0 { 0.8 } else { 0.55 }, 0.004) };
-            let (soft, wait) = (0.86 + 0.14 * self.rng.u(), late + (drag + 0.005 * self.rng.u()) * 48000.0);
-            if amp > 0.0 { self.hits.push(Hit { sound, at: 0, amp: amp * a * soft, wait: wait as usize }); }
-        } }
-    }
-    fn run(&mut self, out: &mut [[f32; 2]]) {
-        for h in &mut self.hits {
-            let s = &self.sound[self.kit % KITS.len() * 3 + h.sound];
-            let skip = h.wait.min(out.len()); h.wait -= skip;
-            let (l, r) = if h.sound == 2 { (0.75 * self.hat, self.hat) } else { (self.drum, self.drum) };
-            for (o, v) in out[skip..].iter_mut().zip(s.get(h.at..).unwrap_or(&[])) { o[0] += v * h.amp * l; o[1] += v * h.amp * r; }
-            h.at += out.len() - skip;
-        }
-        let (s, k) = (&self.sound, self.kit % KITS.len() * 3); self.hits.retain(|h| h.at < s[k + h.sound].len());
-    }
-}
+#[path = "beat.rs"]
+mod beat;
+pub use beat::{Beat, KITS};
 
 /// How loud drums and hi-hat are for their sliders. Each works by itself.
-pub fn drum_gain(l: &Levels) -> [f32; 2] { [l.drums * l.drums * 1.9, l.hat * 0.684] }
+pub fn drum_gain(l: &Levels) -> [f32; 2] { [l.drums * l.drums * 3.2, l.hat * 0.684] }
 /// Drums and rain on top of a song that is loud already: where the sum gets too loud, all of it goes down for a moment.
 pub struct Limit { g: f32 }
 impl Limit {
@@ -529,8 +481,8 @@ mod tests {
             let top = x.iter().flatten().fold(0f32, |a, v| a.max(v.abs()));
             println!("kit {}: {:.1} dB, peak {top:.2}", KITS[kit], db(&x)); assert!(top < 0.95 && db(&x) > -32.0);
             let bar = 9474 * 16; let l = |b: usize, i: usize, n: usize| db(&x[b * bar + i * 9474..][..n]);
-            // the first beat and both snares are always there, but for the one bar without a kick
-            for b in 0..x.len() / bar - 1 { if b % 32 != 31 { assert!(l(b, 0, 4800) > -26.0, "no kick in bar {b}"); } for i in [4, 12] { assert!(l(b, i, 6000) > -28.0, "no snare in bar {b}"); } }
+            // the first beat and both snares are there, but for bar 4 and 8 of 8: half-time bars, fills and breaks are checked in beat.rs
+            for b in 0..x.len() / bar - 1 { if b % 4 != 3 { assert!(l(b, 0, 4800) > -26.0, "no kick in bar {b}"); for i in [4, 12] { assert!(l(b, i, 6000) > -28.0, "no snare in bar {b}"); } } }
             let same = (1..40).filter(|b| (0..16).all(|i| (l(0, i, 9000) > -34.0) == (l(*b, i, 9000) > -34.0))).count(); assert!(same < 30, "{same} of 39 bars alike");
         }
         let mut c = Composer::new(Kind::Sleep, 3); assert!((0..2000).all(|_| { c.fill(); c.hits == [[0.0; 2]; B] }));

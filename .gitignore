@@ -17,6 +17,8 @@
 !/build-deb.sh
 !/cross.sh
 !/icon.png
+!/store/
+!/app-builder.json
 !/sin-zero.desktop
 *.orig
 *.rej

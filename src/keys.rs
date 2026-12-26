@@ -1,6 +1,6 @@
 //! The keyboard. The device has three tables for the same keys: plain, Fn and Sym, and Fn and Sym can stay on. Where
 //! nothing is typed, a key does what its place says, whichever table is on.
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// A code of the Fn or the Sym table back to the plain key. The codes that Fn is meant for (arrows, playback, volume,
 /// light, home, help) stay.
@@ -24,27 +24,31 @@ pub fn typed(code: u16) -> Option<char> { letter(code).or_else(|| if matches!(co
 fn bare(place: i32) -> Option<u16> { match place { 35 => Some(33), 50 => Some(44), 51 => Some(45), 52 => Some(46), _ => None } }
 
 #[derive(Default)]
-pub struct Board { down: HashSet<i32>, place: Option<i32>, key: bool }
+pub struct Board { down: HashMap<i32, f64>, place: Option<i32>, key: bool, /** The same keys with the kernel's time in ms and their place. */ pub seen: Vec<(u16, i32, f64, i32)> }
+/// Two events of a place without a code that lie further apart than this are two presses, not down and up. So a lost event
+/// turns such a key around for one press at most.
+const APART: f64 = 1200.0;
 impl Board {
     /// Raw events of the keyboard to (code, 1 down, 2 held, 0 let go).
     pub fn read(&mut self, b: &[u8]) -> Vec<(u16, i32)> {
-        let mut o = vec![];
+        let mut o = vec![]; self.seen.clear();
         for e in b.chunks_exact(24) {
+            let n = |i: usize| i64::from_ne_bytes(e[i..i + 8].try_into().unwrap()) as f64; let at = n(0) * 1000.0 + n(8) / 1000.0;
             let (ty, code, val) = (u16::from_ne_bytes([e[16], e[17]]), u16::from_ne_bytes([e[18], e[19]]), i32::from_ne_bytes(e[20..24].try_into().unwrap()));
             match (ty, code) {
-                (4, 4) => { self.end(&mut o); self.place = Some(val); }
-                (1, _) => { self.key = true; if let Some(p) = self.place { if val == 0 { self.down.remove(&p); } else { self.down.insert(p); } } o.push((code, val)); }
-                (0, 0) => self.end(&mut o),
+                (4, 4) => { self.end(&mut o, at); self.place = Some(val); }
+                (1, _) => { self.key = true; if let Some(p) = self.place { if val == 0 { self.down.remove(&p); } else { self.down.insert(p, at); } } o.push((code, val)); self.seen.push((code, val, at, self.place.unwrap_or(-1))); }
+                (0, 0) => self.end(&mut o, at),
                 // the kernel threw events away: nothing counts as held any more, Esc least of all
-                (0, 3) => { *self = Board::default(); o.push((1, 0)); }
+                (0, 3) => { let seen = std::mem::take(&mut self.seen); *self = Board { seen, ..Board::default() }; o.push((1, 0)); self.seen.push((1, 0, at, -2)); }
                 _ => {}
             }
         }
         o
     }
     /// A place without a code: down if it was up, and the other way round.
-    fn end(&mut self, o: &mut Vec<(u16, i32)>) {
-        if let Some(p) = self.place.take().filter(|_| !self.key) { let was = self.down.remove(&p); if !was { self.down.insert(p); } if let Some(c) = bare(p) { o.push((c, !was as i32)); } }
+    fn end(&mut self, o: &mut Vec<(u16, i32)>, at: f64) {
+        if let Some(p) = self.place.take().filter(|_| !self.key) { let up = self.down.remove(&p).is_some_and(|t| at - t < APART); if !up { self.down.insert(p, at); } if let Some(c) = bare(p) { o.push((c, !up as i32)); self.seen.push((c, !up as i32, at, p)); } }
         self.key = false;
     }
 }
@@ -75,5 +79,14 @@ mod tests {
         // several in one read, a plain key, and one that has no meaning
         assert_eq!(b.read(&[ev(1, 16, 1), syn(), ev(1, 16, 0), syn(), ev(4, 4, 99), syn()].concat()), [(16, 1), (16, 0)]);
         assert_eq!(b.read(&ev(0, 3, 0)), [(1, 0)]);
+    }
+    #[test]
+    fn a_key_without_a_code_finds_back_after_a_lost_event() {
+        let ev = |ms: i64, ty: u16, code: u16, val: i32| { let mut b = (ms / 1000).to_ne_bytes().to_vec(); b.extend((ms % 1000 * 1000).to_ne_bytes()); b.extend(ty.to_ne_bytes()); b.extend(code.to_ne_bytes()); b.extend(val.to_ne_bytes()); b };
+        let tap = |ms: i64| [ev(ms, 4, 4, 35), ev(ms, 0, 0, 0)].concat(); let mut b = Board::default();
+        assert_eq!((b.read(&tap(1000)), b.read(&tap(1090))), (vec![(33, 1)], vec![(33, 0)]));
+        // its release gets lost: the next press counts all the same
+        assert_eq!(b.read(&tap(3000)), [(33, 1)]); assert_eq!(b.read(&tap(5000)), [(33, 1)]); assert_eq!(b.read(&tap(5080)), [(33, 0)]); assert_eq!(b.read(&tap(5300)), [(33, 1)]);
+        assert_eq!(b.seen, [(33, 1, 5300.0, 35)]);
     }
 }

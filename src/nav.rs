@@ -27,11 +27,15 @@ pub enum Do { Nothing, /** Play or pause. */ Play, /** Songs forward or back. */
     /// The list has to show the folder `shelf`, with the playing song picked; the search needs its songs.
     Shelf, Find,
     /// Start a sound test (again); stop it; "I hear it"; a higher or lower tone.
+    /// The song at this place of the folder it plays from, from 0.
+    Jump(usize),
     Test(usize), Stop, Heard, Tone(i32),
     /// Start a program of ENDLESS, or go back to the songs.
-    Mind(usize), Songs }
+    Mind(usize), Songs,
+    /// Show the intro of the very first start once more.
+    Intro }
 /// What the keys need to know.
-pub struct Now<'a> { pub set: &'a Sets, pub mind: &'a mind::Mix, /** How many songs the list has. */ pub songs: usize, pub shelves: &'a Shelves, /** The playing song's folder. */ pub shelf: usize,
+pub struct Now<'a> { pub set: &'a Sets, pub mind: &'a mind::Mix, /** How many songs the list has. */ pub songs: usize, /** And how many the folder that plays. */ pub queue: usize, pub shelves: &'a Shelves, /** The playing song's folder. */ pub shelf: usize,
     /// A test sounds; the hearing test shows its result.
     pub test: bool, pub done: bool, /** The 3D sound: off, Room, Spin. */ pub mode: usize, /** The brightness from before the app was opened: R goes back to it. */ pub bright: i32 }
 const LOOKS: [Look; 3] = [Look::Ring, Look::Disc, Look::Lines];
@@ -52,20 +56,55 @@ fn find(to: To) -> Option<(usize, usize)> { MENUS.iter().enumerate().find_map(|(
 const TIP: f32 = 2.0;
 /// Tab held longer than this is no short press any more: it belongs to the system. Esc has no such end: held, it closes the
 /// app, and until that begins, letting it go is a step back. From then on the app gives no more keys to `up`.
-const SHORT: f32 = 0.6;
+const SHORT: f32 = 1.5;
+
+/// No key: the time to type another digit is over.
+pub const DUE: u16 = 907;
+/// The number of a song, typed on the player or in a list of songs. The song is taken on ENTER, at once when no digit could
+/// follow, or a while after the last one. All times in seconds.
+#[derive(Default)]
+pub struct Dial { on: bool, text: String, /** Since it opened, and since the last digit. */ age: f32, rest: f32, /** A digit fitted no song: how long that still shows. */ no: f32, /** It closes; below 0 it still stands. */ gone: Option<f32> }
+impl Dial {
+    const WAIT: f32 = 1.5; const SLIDE: f32 = 0.1; const STAND: f32 = 0.5; const NO: f32 = 0.7;
+    pub fn open(&self) -> bool { self.on && self.gone.is_none() }
+    pub fn text(&self) -> &str { &self.text }
+    /// The number, 0 for none.
+    pub fn value(&self) -> usize { self.text.parse().unwrap_or(0) }
+    pub fn no(&self) -> bool { self.no > 0.0 }
+    /// How far it is out, 0 to 1. None: it is not there.
+    pub fn out(&self) -> Option<f32> { let k = match self.gone { Some(g) => 1.0 - g.max(0.0) / Dial::SLIDE, None => self.age / Dial::SLIDE }; self.on.then(|| 1.0 - (1.0 - k.clamp(0.0, 1.0)).powi(2)) }
+    /// The song was taken without ENTER and the number still shows.
+    fn stands(&self) -> bool { self.gone.is_some_and(|g| g < 0.0) }
+    /// One of n songs. True: no other digit could follow.
+    fn digit(&mut self, d: usize, n: usize) -> bool {
+        // the last digit of a number that was taken at once: more of them belong to no new one
+        if self.stands() { return false; }
+        if !self.open() { *self = Dial { on: true, age: 0.03, ..Dial::default() }; }
+        let v = self.value() * 10 + d; self.rest = 0.0;
+        if v == 0 || v > n { self.no = Dial::NO; return false; }
+        self.no = 0.0; self.text = v.to_string(); v * 10 > n
+    }
+    fn back(&mut self) { if self.text.pop().is_none() { self.close(false); } self.rest = 0.0; self.no = 0.0; }
+    fn close(&mut self, stand: bool) { if self.open() || self.stands() { self.gone = Some(if stand { -Dial::STAND } else { 0.0 }); self.no = 0.0; } }
+    fn tick(&mut self, dt: f32) { self.age += dt; self.rest += dt; self.no = (self.no - dt).max(0.0); if let Some(g) = &mut self.gone { *g += dt; if *g >= Dial::SLIDE { *self = Dial::default(); } } }
+    fn moving(&self) -> bool { self.on && (self.age < Dial::SLIDE + 0.05 || self.no > 0.0 || self.gone.is_some()) }
+    /// Seconds until it takes the song by itself.
+    pub fn left(&self) -> Option<f32> { self.open().then(|| (Dial::WAIT - self.rest).max(0.0)) }
+    pub fn due(&self) -> bool { self.left() == Some(0.0) }
+}
 
 pub struct Nav { pub page: Page, /** The picked entry of the menu, and how far the wheel still has to turn, in entries. */ pub wheel: usize, pub turn: f32,
     /// The open folder, 0 for the main menu, and the names that are just leaving: folder, picked entry, 1 into a folder or -1 back, seconds.
     pub folder: usize, gone: Option<(usize, usize, i32, f32)>,
     /// The page was opened from the menu, so Esc goes back there. How long Tab has been down.
     inner: bool, tabbed: Option<f32>,
-    pub look: Look, pub tab: usize, /** The picked setting of each tab, by its number. */ picks: [usize; TABS.len()], pub song: usize, /** The folder in the list of songs, 0 for all of them. */ pub shelf: usize, pub find: Find, pub test: usize, pub row: usize, /** The program picked last on ENDLESS, and its sliders on their way. */ card: usize, pub slide: Slide,
+    pub look: Look, pub tab: usize, /** The picked setting of each tab, by its number. */ picks: [usize; TABS.len()], pub song: usize, /** The folder in the list of songs, 0 for all of them. */ pub shelf: usize, /** The number that is being typed. */ pub dial: Dial, /** On the row above the songs, which leads back to the folders. */ out: bool, pub find: Find, pub test: usize, pub row: usize, /** The program picked last on ENDLESS, and its sliders on their way. */ card: usize, pub slide: Slide,
     /// The light is off. The app switches it.
     pub dark: bool,
     /** Seconds since the app started, since something was picked, since any key. */ pub born: f32, moved: f32, idle: f32,
     /// How long Esc has been down, how long ago the hint about it came, and which way the pick went: -1, 0 or 1.
     esc: Option<f32>, hint: f32, way: i32 }
-impl Default for Nav { fn default() -> Nav { Nav { page: Page::Player, wheel: 0, turn: 0.0, folder: 0, gone: None, inner: false, tabbed: None, look: Look::Ring, tab: 0, picks: std::array::from_fn(|t| tab_rows(t).start), song: 0, shelf: 0, find: Find::default(), test: 0, row: 0, card: 0, slide: Slide::default(), dark: false, born: 0.0, moved: 9.0, idle: 0.0, esc: None, hint: 9.0, way: 0 } } }
+impl Default for Nav { fn default() -> Nav { Nav { page: Page::Player, wheel: 0, turn: 0.0, folder: 0, gone: None, inner: false, tabbed: None, look: Look::Ring, tab: 0, picks: std::array::from_fn(|t| tab_rows(t).start), song: 0, shelf: 0, dial: Dial::default(), out: false, find: Find::default(), test: 0, row: 0, card: 0, slide: Slide::default(), dark: false, born: 0.0, moved: 9.0, idle: 0.0, esc: None, hint: 9.0, way: 0 } } }
 impl Nav {
     /// The number of the picked setting.
     pub fn pick(&self) -> usize { self.picks[self.tab] }
@@ -76,20 +115,25 @@ impl Nav {
     pub fn hint(&self) -> bool { self.hint < 1.6 }
     /// The player shows its keys for a moment, once, when the app starts.
     pub fn tip(&self) -> bool { self.born < TIP }
-    /// The sliders of ENDLESS, the wheel or the names of the menu are on their way.
-    pub fn moving(&self) -> bool { self.slide.busy() || self.turn != 0.0 || self.gone.is_some() }
+    /// The sliders of ENDLESS, the wheel, the names of the menu or the window for a number are on their way.
+    pub fn moving(&self) -> bool { self.slide.busy() || self.turn != 0.0 || self.gone.is_some() || self.dial.moving() }
     /// Something still moves by itself, so the picture has to be drawn again.
     pub fn busy(&self) -> bool { self.moved < PART + 0.05 || self.moving() || self.born < TIP + 0.1 }
     /// Time goes by. `test`: a test sounds, so the light stays on. Call it right before `key` and `up` too: the wait before a
     /// press must not count as time that Esc or Tab was down.
     pub fn tick(&mut self, dt: f32, s: &Sets, test: bool) {
         self.born += dt; self.idle = if test { 0.0 } else { self.idle + dt };
-        self.hint += dt; self.moved += dt; self.slide.tick(dt); if let Some(g) = &mut self.gone { g.3 += dt; if g.3 > SHIFT + 0.03 { self.gone = None; } } for t in [&mut self.tabbed, &mut self.esc].into_iter().flatten() { *t += dt; }
+        self.hint += dt; self.moved += dt; self.slide.tick(dt); self.dial.tick(dt); if let Some(g) = &mut self.gone { g.3 += dt; if g.3 > SHIFT + 0.03 { self.gone = None; } } for t in [&mut self.tabbed, &mut self.esc].into_iter().flatten() { *t += dt; }
         self.turn *= (-22.0 * dt).exp(); if self.turn.abs() < 0.02 { self.turn = 0.0; }
         let wait = [0.0, 15.0, 30.0, 60.0, 300.0][s.get(Id::Dark) as usize % 5];
         if wait > 0.0 && self.idle >= wait { self.dark = true; }
     }
-    pub fn go(&mut self, p: Page) { self.find = Find::default(); if self.page != p { self.page = p; self.moved = 9.0; } self.inner = false; self.turn = 0.0; self.gone = None; }
+    /// A number that changes with everything a key can change here.
+    pub fn print(&self) -> u64 {
+        use std::hash::{Hash, Hasher}; let mut h = std::hash::DefaultHasher::new();
+        format!("{:?}", (self.page, self.folder, self.wheel, self.shelf, self.song, self.tab, self.look, self.test, self.dark, self.out, self.picks)).hash(&mut h); (self.row, self.card, self.dial.text(), self.dial.open(), self.find.on, self.find.pick, (self.hint == 0.0, self.esc.is_some(), self.tabbed.is_some())).hash(&mut h); h.finish()
+    }
+    pub fn go(&mut self, p: Page) { self.find = Find::default(); self.out = false; if self.page != p { self.page = p; self.moved = 9.0; self.dial = Dial::default(); } self.inner = false; self.turn = 0.0; self.gone = None; }
     /// One step back: to the menu if the page came from there, or else to the player.
     fn back(&mut self) { if self.inner { self.menu(); } else { self.go(Page::Player); } }
     /// The menu stands at the page that was open. From the player it is the main menu, where it was last.
@@ -118,8 +162,10 @@ impl Nav {
     fn size(&self, now: &Now) -> usize { if self.folder == SHELF { now.shelves.list.len() + 1 } else { MENUS[self.folder].len() } }
     /// Letters go into the search, so no key does its usual job.
     pub fn typing(&self) -> bool { self.page == Page::Songs && self.find.on }
-    /// The place in the list of the picked song. None: the search finds nothing.
-    pub fn at(&self) -> Option<usize> { if self.find.on { self.find.at() } else { Some(self.song) } }
+    /// The place in the list of the picked song. None: the search finds nothing, or the way back is picked.
+    pub fn at(&self) -> Option<usize> { if self.find.on { self.find.at() } else { (!self.out).then_some(self.song) } }
+    /// The row ".." is picked: the way back to the folders. It is none of the songs.
+    pub fn out(&self) -> bool { self.out }
     /// The folders are others now: `to` gives the new number of an old one.
     pub fn reshelve(&mut self, to: impl Fn(usize) -> usize) { let old = self.shelf; self.shelf = to(old); if self.folder == SHELF { self.wheel = to(self.wheel); } }
     /// A page by its own key: from the menu it is as if it was picked there.
@@ -130,9 +176,9 @@ impl Nav {
     /// `held`: the key repeats by itself.
     pub fn key(&mut self, code: u16, held: bool, now: &Now) -> Do {
         // Esc counts when it is let go: held down, it closes the app
-        if code == 1 && !self.dark { self.idle = 0.0; if !held { self.esc = Some(0.0); } return Do::Nothing; }
+        if code == 1 && !self.dark { self.idle = 0.0; if !held { if self.dial.on { self.dial.close(false); } else { self.esc = Some(0.0); } } return Do::Nothing; }
         // so does Tab: a long press belongs to the system
-        if code == 15 && !self.dark { self.idle = 0.0; if !held { self.tabbed = Some(0.0); } return Do::Nothing; }
+        if code == 15 && !self.dark { self.idle = 0.0; if !held { self.dial.close(false); self.tabbed = Some(0.0); } return Do::Nothing; }
         self.way = 0; self.press(code, held, now)
     }
     /// Esc or Tab, if it is still down while this new key comes: fingers overlap when they are quick. It was meant first, so
@@ -160,6 +206,17 @@ impl Nav {
             }
             return Do::Nothing;
         }
+        // digits are the number of a song where its place is shown; any other key closes the window and does its work
+        if code == DUE { return if self.dial.due() { self.dialed(true) } else { Do::Nothing }; }
+        let n = match self.page { Page::Player if now.mind.on().is_none() => now.queue, Page::Songs => now.songs, _ => 0 };
+        if n > 0 && matches!(code, 2..=11) {
+            // the keys at the start stand where the number does
+            if !held { if self.page == Page::Player { (self.born, self.hint) = (9.0, 9.0); } if self.dial.digit((code as usize - 1) % 10, n) { return self.dialed(true); } }
+            return Do::Nothing;
+        }
+        if self.dial.open() { match code { ENTER => return if held { Do::Nothing } else { self.dialed(false) }, 14 => { self.dial.back(); return Do::Nothing; } _ => self.dial.close(false) } }
+        // it was taken at once, and ENTER still follows by habit: that is not play or pause
+        if code == ENTER && self.page == Page::Player && self.dial.stands() { return Do::Nothing; }
         let way = match code { UP | LEFT => -1i32, DOWN | RIGHT => 1, _ => 0 };
         let (tall, wide) = (matches!(code, UP | DOWN), matches!(code, LEFT | RIGHT));
         match code { QUIET => return Do::Volume(-1), LOUD => return Do::Volume(1), DARKER => return Do::Light(-1), BRIGHTER => return Do::Light(1), _ => {} }
@@ -183,16 +240,18 @@ impl Nav {
                     ENTER => Do::Test(self.test), SPACE => Do::Heard,
                     _ if tall && now.test && !now.done => Do::Volume(-way),
                     _ if tall && !now.done => { let to = turn(self.test, TESTS.len()); self.step(self.test, to); self.test = to; Do::Nothing }
-                    _ if wide => Do::Tone(way), 2..=4 => Do::Mode(code as usize - 2), BACK => Do::Skip(-1), NEXT => Do::Skip(1), _ => Do::Nothing };
+                    _ if wide => Do::Tone(way), BACK => Do::Skip(-1), NEXT => Do::Skip(1), _ => Do::Nothing };
             }
             Page::Songs => match code {
                 ESC if self.find.on && !self.find.home => { self.find = Find::default(); return Do::Nothing; }
                 ESC => { self.menu(); return Do::Nothing; }
                 38 => { self.go(Page::Player); return Do::Nothing; }
-                SEARCH => { self.find.on = true; return Do::Find; }
+                SEARCH => { self.out = false; self.find.on = true; return Do::Find; }
+                ENTER if self.out => { self.menu(); return Do::Nothing; }
                 ENTER => { self.go(Page::Player); return Do::Pick(self.song); }
-                _ if tall => { let to = turn(self.song, now.songs); self.step(self.song, to); self.song = to; return Do::Nothing; }
-                _ if wide => { if held { return Do::Nothing; } self.song = 0; self.moved = 0.0; return Do::Sort(way); }
+                // the way back is the row above the first song
+                _ if tall => { let from = if self.out { 0 } else { self.song + 1 }; let to = turn(from, now.songs + 1); self.step(from, to); self.out = to == 0; if to > 0 { self.song = to - 1; } return Do::Nothing; }
+                _ if wide => { if held { return Do::Nothing; } self.out = false; self.song = 0; self.moved = 0.0; return Do::Sort(way); }
                 _ => {}
             },
             Page::Settings => match code {
@@ -210,12 +269,12 @@ impl Nav {
                 _ => {}
             },
             Page::Endless => {
-                let n = mind::PROGRAMS.len();
+                let n = mind::PROGRAMS.len(); self.slide.hush();
                 match code {
                     ESC | 50 => { self.back(); return Do::Nothing; }
                     ENTER => return if self.row >= n {
                         // on the sliders: the own mix, if no preset is on
-                        match now.mind.on() { Some(mind::OWN) => Do::Songs, None if !now.mind.empty() => Do::Mind(mind::OWN), _ => Do::Nothing }
+                        match now.mind.on() { Some(mind::OWN) => Do::Songs, None if !now.mind.empty() => Do::Mind(mind::OWN), None => { self.slide.tell(); Do::Nothing } _ => Do::Nothing }
                     } else { self.slide.start(now.mind); if now.mind.on() == Some(self.row) { Do::Songs } else { Do::Mind(self.row) } },
                     19 => { self.slide.start(now.mind); now.mind.reset(); self.moved = 0.0; return Do::Nothing; }
                     // the programs are the first line, the sliders lie below it
@@ -227,7 +286,7 @@ impl Nav {
                     _ => {}
                 }
             }
-            Page::Help => if code == ESC { self.back(); return Do::Nothing; },
+            Page::Help => match code { ESC => { self.back(); return Do::Nothing; } ENTER => return Do::Intro, _ => {} },
             Page::Menu => match code {
                 ESC | LEFT => { if !held { self.leave(); } return Do::Nothing; }
                 ENTER | RIGHT => {
@@ -247,7 +306,8 @@ impl Nav {
             Page::Player => match code {
                 ESC => { self.hint = 0.0; return Do::Nothing; }
                 ENTER => return Do::Play,
-                48 => { let i = LOOKS.iter().position(|l| *l == self.look).unwrap_or(0); self.look = LOOKS[(i + 1) % 3]; return Do::Nothing; }
+                // V does the same as B, its neighbour: a worn key must not cost the looks
+                47 | 48 => { let i = LOOKS.iter().position(|l| *l == self.look).unwrap_or(0); self.look = LOOKS[(i + 1) % 3]; self.dial = Dial::default(); return Do::Nothing; }
                 _ if tall => return Do::Volume(-way), _ if wide => return Do::Seek(way * 10),
                 _ => {}
             },
@@ -255,9 +315,16 @@ impl Nav {
         match code {
             38 => { self.shelf = now.shelf; self.open(Page::Songs); Do::Shelf }
             50 => { self.open(Page::Endless); Do::Nothing }
-            SPACE => Do::Play, BACK => Do::Skip(-1), NEXT => Do::Skip(1), 2..=4 => Do::Mode(code as usize - 2),
+            SPACE => Do::Play, BACK => Do::Skip(-1), NEXT => Do::Skip(1),
+            // the cards of 3D SOUND carry the numbers 1 to 3 themselves
+            2..=4 if self.page == Page::Settings && TABS[self.tab] == "3D" => Do::Mode(code as usize - 2),
             _ => Do::Nothing,
         }
+    }
+    /// The typed song: in a list the pick goes there, on the player it is played. `stand`: nobody pressed ENTER, so the number is seen a moment longer.
+    fn dialed(&mut self, stand: bool) -> Do {
+        let v = self.dial.value(); self.dial.close(stand && v > 0); if v == 0 { return Do::Nothing; } if self.page != Page::Songs { return Do::Jump(v - 1); }
+        self.step(if self.out { 0 } else { self.song + 1 }, v); (self.out, self.song) = (false, v - 1); Do::Nothing
     }
     pub fn save(&self) -> String { format!("{:?} {} {}", self.look, self.tab, self.test) }
     pub fn load(&mut self, t: &str) {
