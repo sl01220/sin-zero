@@ -2,10 +2,7 @@
 
 A music player for the M5Stack CardputerZero, with 3D sound for headphones and endless music made on the device.
 
-| | | |
-|---|---|---|
-| ![Player](docs/ring.png) | ![ENDLESS playing](docs/focus.png) | ![Song folders](docs/menu-songs.png) |
-| ![Songs](docs/songs.png) | ![ENDLESS](docs/endless.png) | ![3D sound](docs/set-3d.png) |
+![The start of Sin Zero](docs/start.gif)
 
 ## What it does
 
@@ -14,6 +11,28 @@ A music player for the M5Stack CardputerZero, with 3D sound for headphones and e
 - **ENDLESS:** focus, lo-fi, calm and sleep music that is made while it plays, with rain, sea, noise and drums to mix in. The page says what research does and doesn't show about each one.
 - **EQ and more:** bass, warmth, speed, pitch, stereo width, loudness, and sound tests from 20 Hz to 20 kHz.
 - **Battery saver:** with the screen off and no plug, unused Wi-Fi and Bluetooth rest until the screen comes back.
+
+## Looks
+
+Press B while a song plays: ring, disc or lines.
+
+![Ring, disc and lines moving to the music](docs/looks.gif)
+
+| Ring | Disc | Lines |
+|---|---|---|
+| ![Ring](docs/ring.png) | ![Disc](docs/disc.png) | ![Lines](docs/lines.png) |
+
+## Screens
+
+| Menu | Song folders | Songs |
+|---|---|---|
+| ![Menu](docs/menu.png) | ![Song folders](docs/folders.png) | ![Songs](docs/songs.png) |
+| **ENDLESS** | **3D sound** | **EQ** |
+| ![ENDLESS](docs/endless.png) | ![3D sound](docs/3d.png) | ![EQ](docs/eq.png) |
+| **Tone** | **Sound tests** | **Hearing range** |
+| ![Tone](docs/tone.png) | ![Sound tests](docs/tests.png) | ![Hearing range](docs/hearing.png) |
+| **Settings** | **All keys** | |
+| ![Settings](docs/settings.png) | ![All keys](docs/help.png) | |
 
 ## Keys
 
