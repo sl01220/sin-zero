@@ -84,7 +84,7 @@ fn spot(c: &mut Canvas, n: Option<usize>, all: usize, x: i32, y: i32, h: Rgb) {
 const SLASH: (i32, i32) = (2, 6);
 fn spot_wide(n: usize, all: usize) -> i32 { F.j10.width(&all.to_string()) + 2 * SLASH.0 + SLASH.1 + spread(&F.j10, &"0".repeat(n.to_string().len())) }
 #[derive(Clone, PartialEq)]
-pub struct View { pub title: String, pub artist: String, pub folder: String, /** From 1. */ pub number: usize, pub count: usize,
+pub struct View { /** 0 off, 1 all, 2 this song. */ pub repeat: u8, pub shuffle: bool, pub title: String, pub artist: String, pub folder: String, /** From 1. */ pub number: usize, pub count: usize,
     /// Length in seconds, 0 while unknown. Volume in percent.
     pub secs: u32, pub length: u32, pub volume: u32,
     /// Loading: asked for, no sound yet. Kick: right now. Tip: show the keys instead of the position.
@@ -161,6 +161,17 @@ fn bowl(c: &mut Canvas, side: f32, b: f32, t: f32) {
     let p: Vec<_> = (0..=40).map(|i| e(t / 2.0, i)).chain((0..=40).rev().map(|i| e(-t / 2.0, i))).collect();
     c.poly(&p, TEXT);
 }
+/// A small picture of dots.
+fn dotted(c: &mut Canvas, p: &[&str], x: i32, y: i32, k: Rgb) { for (j, r) in p.iter().enumerate() { for (i, b) in r.bytes().enumerate() { if b == b'#' { c.rect(x + i as i32, y + j as i32, 1, 1, k); } } } }
+const REPEAT: [&str; 11] = [".........#...", "..#########..", ".#.......#...", "#...........#", "#...........#", "#...........#", "#...........#", "#...........#", "...#.......#.", "..#########..", "...#........."];
+const ONE: [&str; 5] = [".#", "##", ".#", ".#", ".#"];
+const SHUFFLE: [&str; 9] = ["..........#..", "###.....####.", "...#...#..#..", "....#.#......", ".....#.......", "....#.#......", "...#...#..#..", "###.....####.", "..........#.."];
+/// Repeat and shuffle, small under the song's number: grey while they are off. Each has its key beside it.
+fn ways(c: &mut Canvas, v: &View) {
+    let y = if v.look == Look::Lines { 29 } else { 26 }; let k = |on: bool| if on { v.accent } else { DULL };
+    dotted(c, &REPEAT, LEFT, y, k(v.repeat > 0)); if v.repeat == 2 { dotted(c, &ONE, LEFT + 5, y + 3, v.accent); } c.text(&F.j10, "R", LEFT + 18, y + 1, DULL);
+    dotted(c, &SHUFFLE, LEFT, y + 17, k(v.shuffle)); c.text(&F.j10, "J", LEFT + 18, y + 17, DULL);
+}
 /// Everything of the player but the ring, disc or lines themselves, on black. The two bars are the position on the
 /// left and the volume on the right.
 pub fn player(c: &mut Canvas, v: &View) {
@@ -177,6 +188,7 @@ pub fn player(c: &mut Canvas, v: &View) {
     let place = |c: &mut Canvas, x: i32, y: i32| if v.endless { endless(c, x, y, a); } else { spot(c, Some(v.number), v.count, x, y, a); };
     let (key, y) = (match v.look { Look::Lines => "RING", Look::Ring => "DISC", Look::Disc => "LINES" }, if v.look == Look::Lines { 151 } else { 5 });
     if v.hint { keys(c, y, &[("ESC", "HOLD TO CLOSE")], &[]); } else if v.tip { keys(c, y, &[("B", key)], &[("TAB", "MENU")]); } else if v.look != Look::Lines { place(c, LEFT, 8); status(c, &F.j10, v.time, v.power, v.run, RIGHT - group(&F.j10), STATUS, a); }
+    if !v.endless { ways(c, v); }
     match v.look {
         Look::Ring => {
             let (x, y) = RING;
@@ -613,12 +625,12 @@ pub fn mind(c: &mut Canvas, i: Ink, m: &crate::mind::Mix, pick: usize, slide: &S
 
 /// All keys, in groups.
 const HELP: [[&[(&str, &str)]; 3]; 2] = [
-    [&[("MUSIC", ""), ("Q", "play, pause"), ("W  E", "back, next"), ("Z  C", "10 seconds"), ("0 - 9", "song number")], &[("SOUND", ""), ("S  D", "quieter, louder"), ("A", "mute")], &[("LISTS", ""), ("F Z X C", "move, change"), ("ENTER", "choose")]],
+    [&[("MUSIC", ""), ("Q", "play, pause"), ("W  E", "back, next"), ("Z  C", "10 seconds"), ("0 - 9", "song number"), ("R  J", "repeat, shuffle")], &[("SOUND", ""), ("S  D", "quieter, louder"), ("A", "mute")], &[("LISTS", ""), ("F Z X C", "move, change"), ("ENTER", "choose")]],
     [&[("SCREEN", ""), ("B  V", "next look"), ("U  I", "darker, brighter"), ("O", "off")], &[("PAGES", ""), ("TAB", "main menu"), ("L", "songs, G: find"), ("M", "endless"), ("T", "sound tests"), ("K", "player"), ("ESC", "back, hold: close")], &[]]];
 pub fn help(c: &mut Canvas, i: Ink) {
     title(c, i, "KEYS", &[("H", "close"), ("ENTER", "intro")]);
     for (x, to, side) in [(8, 56, 0), (166, 202, 1)].map(|(x, to, s)| (x, to, HELP[s])) {
-        for (n, (k, t)) in side.into_iter().flatten().enumerate() { let y = 27 + n as i32 * 13; c.text(&F.j10, k, x, y, if t.is_empty() { i.accent } else { TEXT }); c.text(&F.j10, t, to, y, TEXT); }
+        for (n, (k, t)) in side.into_iter().flatten().enumerate() { let y = 26 + n as i32 * 12; c.text(&F.j10, k, x, y, if t.is_empty() { i.accent } else { TEXT }); c.text(&F.j10, t, to, y, TEXT); }
     }
 }
 

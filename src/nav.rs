@@ -15,7 +15,9 @@ use crate::ui::{self, Ink, NAMES, PART, SHIFT, SIZE, Slide, TABS, line, next, si
 pub enum Page { Player, Menu, Songs, Settings, Tests, Endless, Help }
 /// What the app has to do. Settings and the ENDLESS mixer are changed right here, as both can be changed by anyone.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Do { Nothing, /** Play or pause. */ Play, /** Songs forward or back. */ Skip(i32), /** Seconds. */ Seek(i32),
+pub enum Do {
+    /// Repeat: off, all, this one. Shuffle: on or off.
+    Repeat, Shuffle, Nothing, /** Play or pause. */ Play, /** Songs forward or back. */ Skip(i32), /** Seconds. */ Seek(i32),
     /// One step louder or softer; while a test sounds, not above 50.
     Volume(i32),
     /// Off, Room, Spin; a room size up or down, 0: the usual one.
@@ -308,6 +310,7 @@ impl Nav {
                 ENTER => return Do::Play,
                 // V does the same as B, its neighbour: a worn key must not cost the looks
                 47 | 48 => { let i = LOOKS.iter().position(|l| *l == self.look).unwrap_or(0); self.look = LOOKS[(i + 1) % 3]; self.dial = Dial::default(); return Do::Nothing; }
+                19 if now.mind.on().is_none() => return Do::Repeat, 36 if now.mind.on().is_none() => return Do::Shuffle,
                 _ if tall => return Do::Volume(-way), _ if wide => return Do::Seek(way * 10),
                 _ => {}
             },

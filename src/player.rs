@@ -21,7 +21,9 @@ pub struct Shared {
     /// How big the room is: 0, 1, 2.
     pub size: AtomicU32,
     /// The playing order, as song numbers; empty: as they are. What has been played lately, for the spectrum.
-    pub order: Mutex<Vec<u32>>, pub tap: crate::spectrum::Tap,
+    pub order: Mutex<Vec<u32>>, /** The same songs as they stand in the list: a song keeps its number while it is shuffled. */ pub list: Mutex<Vec<u32>>,
+    /// 0: stop after the last song, 1: begin again, 2: this song again.
+    pub repeat: AtomicU32, pub shuffle: AtomicBool, pub tap: crate::spectrum::Tap,
     /// The test sound: which (0 none), the pitch asked for, the pitch heard now, "I hear it", the stage and
     /// the results in Hz (0: not heard).
     pub test: AtomicU32, pub tone: AtomicU32, pub hz: AtomicU32, pub heard: AtomicBool, pub stage: AtomicU32, pub low: AtomicU32, pub high: AtomicU32,
@@ -144,6 +146,38 @@ impl Songs {
     #[cfg(test)]
     pub fn add(&self, path: String) -> bool { let mut v = self.0.write().unwrap(); let new = !v.contains(&path.as_str()); if new { v.push(path.leak()); } new }
 }
+/// Any order, with this song first.
+fn mix(o: &mut Vec<u32>, first: u32) {
+    let mut r = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64) | 1;
+    for i in (1..o.len()).rev() { r ^= r << 13; r ^= r >> 7; r ^= r << 17; o.swap(i, ((r >> 20) % (i as u64 + 1)) as usize); }
+    if let Some(p) = o.iter().position(|&s| s == first) { o.swap(0, p); }
+}
+impl Shared {
+    /// The songs that play now, as they stand in the list. `anew`: they are shuffled again, with this one first.
+    pub fn queue(&self, list: Vec<u32>, anew: Option<u32>) {
+        let mut o = self.order.lock().unwrap();
+        if self.shuffle.load(Relaxed) {
+            // the same songs in another order: what is shuffled stays as it is
+            let sorted = |v: &[u32]| { let mut v = v.to_vec(); v.sort_unstable(); v };
+            if anew.is_some() || sorted(&o) != sorted(&list) { *o = list.clone(); mix(&mut o, anew.unwrap_or(self.song.load(Relaxed))); }
+        } else { *o = list.clone(); }
+        *self.list.lock().unwrap() = list;
+    }
+    /// The song after this one if nobody presses a key. None: that was the last one.
+    fn follow(&self, n: i32, count: i32) -> Option<i32> {
+        let r = self.repeat.load(Relaxed); if r == 2 { return Some(n); }
+        let mut o = self.order.lock().unwrap();
+        if o.last().is_some_and(|&l| l as i32 == n) { if r == 0 { return None; } if self.shuffle.load(Relaxed) { mix(&mut o, n as u32); } }
+        Some(step(&o, n, 1, count))
+    }
+    /// Shuffled, a key at an end of the round: forward another round begins, back brings a song before this one, and the rest still follows.
+    fn around(&self, o: &mut Vec<u32>, n: i32, skip: i32) {
+        let at = |s: Option<&u32>| s == Some(&(n as u32)); if !self.shuffle.load(Relaxed) { return; }
+        if skip > 0 && at(o.last()) { mix(o, n as u32); } else if skip < 0 && at(o.first()) { o.rotate_right(1); }
+    }
+    /// All have been played: the one to wait at. Shuffled, the next round is another one, and this song comes last in it.
+    fn round(&self, n: i32) -> u32 { let mut o = self.order.lock().unwrap(); if self.shuffle.load(Relaxed) { mix(&mut o, n as u32); if !o.is_empty() { o.rotate_left(1); } } o.first().copied().unwrap_or(n as u32) }
+}
 /// The song `by` places further in the order.
 pub fn step(order: &[u32], n: i32, by: i32, count: i32) -> i32 {
     match order.iter().position(|&s| s as i32 == n) { Some(p) => order[(p as i32 + by).rem_euclid(order.len() as i32) as usize] as i32, None => (n + by).rem_euclid(count) }
@@ -241,7 +275,7 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
         let mut other = false;
         let skip = sh.skip.swap(0, Relaxed);
         let mut n = sh.song.load(Relaxed) as i32;
-        if skip != 0 { *sh.guest.lock().unwrap() = None; n = step(&sh.order.lock().unwrap(), n, skip, songs.len() as i32); sh.song.store(n as u32, Relaxed); secs = 0.0; new_song(&sh); leave!(); other = true; }
+        if skip != 0 { *sh.guest.lock().unwrap() = None; n = { let mut o = sh.order.lock().unwrap(); sh.around(&mut o, n, skip); step(&o, n, skip, songs.len() as i32) }; sh.song.store(n as u32, Relaxed); secs = 0.0; new_song(&sh); leave!(); other = true; }
         let pick = sh.pick.swap(0, Relaxed) as usize;
         if pick == GUEST as usize { secs = 0.0; new_song(&sh); leave!(); other = true; }
         if (1..=songs.len()).contains(&pick) { *sh.guest.lock().unwrap() = None; n = pick as i32 - 1; sh.song.store(n as u32, Relaxed); secs = 0.0; new_song(&sh); leave!(); other = true; }
@@ -316,8 +350,8 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
             if st != stretch { stretch = st; leave!(); (waits, rise) = (true, Edge { at: 0.0 }); }
             // near the end the next one gets ready, so there is no gap
             let long = sh.length.load(Relaxed) as f64;
-            if next.is_none() && !waits && long > 20.0 && secs > long - 8.0 && secs < long - 1.0 && !sh.late.load(Relaxed) && sh.guest.lock().unwrap().is_none() {
-                let p = songs.get(step(&sh.order.lock().unwrap(), n, 1, songs.len() as i32) as usize).to_string();
+            if next.is_none() && !waits && long > 20.0 && secs > long - 8.0 && secs < long - 1.0 && !sh.late.load(Relaxed) && sh.guest.lock().unwrap().is_none() && let Some(m) = sh.follow(n, songs.len() as i32) {
+                let p = songs.get(m as usize).to_string();
                 if let (Some(c), w) = opener.open(&p, 0.0, stretch) { next = Some((p, stretch, c, w)); }
             }
             if dec.is_none() && secs == 0.0 && let Some((p, s, c, w)) = next.take() { if p == sh.path(&songs) && s == stretch { (dec, warm, waits) = (Some(c), w, true); res = Resample::default(); } else { end(Some(c)); } }
@@ -335,8 +369,7 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
             sh.loading.store(waits && !over, Relaxed);
             // the next song is open: its first sample comes right behind the last one of this
             if !waits && secs > 0.0 && next.as_ref().is_some_and(|t| t.1 == stretch && has(&t.2) == Has::Enough) && let Some(d) = &mut dec && res.short(rate, d.stdout.as_mut().unwrap()) {
-                let m = step(&sh.order.lock().unwrap(), n, 1, songs.len() as i32);
-                if sh.guest.lock().unwrap().is_none() && next.as_ref().is_some_and(|t| t.0 == songs.get(m as usize)) && let Some((_, _, c, w)) = next.take() {
+                if let Some(m) = sh.follow(n, songs.len() as i32) && sh.guest.lock().unwrap().is_none() && next.as_ref().is_some_and(|t| t.0 == songs.get(m as usize)) && let Some((_, _, c, w)) = next.take() {
                     end(dec.replace(c)); (warm, ended, secs) = (w, true, 0.0); res.join(); sh.song.store(m as u32, Relaxed); new_song(&sh);
                 }
             }
@@ -354,7 +387,13 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
                 (ended, follow) = (true, true); end(dec.take()); if secs == 0.0 { std::thread::sleep(Duration::from_millis(200)); }
                 // broken songs are passed over; when all of them are, it ends in a pause instead of going round forever
                 mute_songs = if secs == 0.0 { mute_songs + 1 } else { 0 }; if mute_songs >= sh.order.lock().unwrap().len().max(1) { mute_songs = 0; sh.playing.store(false, Relaxed); eprintln!("play: nothing here can be played"); }
-                sh.skip.fetch_add(1, Relaxed); }
+                match sh.follow(n, songs.len() as i32) {
+                    // again from its start; a key that was pressed just now counts more
+                    Some(m) if m == n && secs > 0.0 => if sh.skip.load(Relaxed) == 0 { let g = sh.guest.lock().unwrap().is_some(); let _ = sh.pick.compare_exchange(0, if g { GUEST } else { n as u32 + 1 }, Relaxed, Relaxed); },
+                    // it stops here, or the fade of a pause would let the first one be heard
+                    None => if sh.skip.load(Relaxed) == 0 { edge.at = 0.0; sh.playing.store(false, Relaxed); let _ = sh.pick.compare_exchange(0, sh.round(n) + 1, Relaxed, Relaxed); eprintln!("play: that was the last song"); },
+                    _ => { sh.skip.fetch_add(1, Relaxed); }
+                } }
             if waits || over && secs == 0.0 { } else {
             secs += B as f64 / 48000.0 * (rate * stretch) as f64;
             sh.at.store((secs * 1000.0) as u32, Relaxed);
@@ -456,6 +495,29 @@ mod tests {
         let s = Songs::new(vec!["/m/a.mp3".into(), "/m/b.mp3".into()]); let other = s.clone();
         assert!(s.add("/m/new/A.m4a".into()) && !s.add("/m/b.mp3".into()) && !s.add("/m/new/A.m4a".into()));
         assert_eq!((other.len(), other.get(0), other.get(1), other.get(2)), (3, "/m/a.mp3", "/m/b.mp3", "/m/new/A.m4a"));
+    }
+    #[test]
+    fn repeat_and_shuffle() {
+        let sh = Shared::default(); let all: Vec<u32> = (0..40).collect(); let sorted = |v: &[u32]| { let mut v = v.to_vec(); v.sort(); v }; let order = || sh.order.lock().unwrap().clone();
+        sh.queue(all.clone(), Some(0)); assert_eq!(order(), all);
+        // off: it ends after the last one; all: the first again; one: itself
+        assert_eq!((sh.follow(4, 40), sh.follow(39, 40), sh.round(39)), (Some(5), None, 0));
+        sh.repeat.store(1, Relaxed); assert_eq!((sh.follow(4, 40), sh.follow(39, 40)), (Some(5), Some(0)));
+        sh.repeat.store(2, Relaxed); assert_eq!((sh.follow(4, 40), sh.follow(39, 40)), (Some(4), Some(39)));
+        // shuffled: the song that plays is the first, every song is there once, and the list keeps its numbers
+        sh.shuffle.store(true, Relaxed); sh.queue(all.clone(), Some(7)); let a = order();
+        assert!(a[0] == 7 && a != all && sorted(&a) == all && *sh.list.lock().unwrap() == all);
+        // another order of the list changes nothing, other songs do
+        let back: Vec<u32> = all.iter().rev().copied().collect(); sh.queue(back.clone(), None); assert_eq!((order(), sh.list.lock().unwrap().clone()), (a.clone(), back)); sh.song.store(9, Relaxed); sh.queue((0..30).collect(), None); assert_eq!((order()[0], order().len()), (9, 30));
+        // at the end of a round a new one, and asked twice it says the same
+        sh.queue(all.clone(), Some(9)); sh.repeat.store(1, Relaxed); let l = *order().last().unwrap() as i32; let m = sh.follow(l, 40); assert!(m.is_some() && m != Some(l) && sh.follow(l, 40) == m); assert_eq!(sorted(&order()), all);
+        sh.repeat.store(0, Relaxed); let l = *order().last().unwrap() as i32; assert_eq!(sh.follow(l, 40), None); let f = sh.round(l); assert!(f as i32 != l && order()[0] == f && *order().last().unwrap() as i32 == l && sorted(&order()) == all);
+        // back from the first one: a song before it, and all others are still to come
+        let mut o = order(); let (f, l) = (o[0], o[39]); sh.around(&mut o, f as i32, -1); assert_eq!((step(&o, f as i32, -1, 40), o[0], o[1]), (l as i32, l, f));
+        // off again: the list as it is
+        sh.shuffle.store(false, Relaxed); sh.queue(all.clone(), None); assert_eq!(order(), all);
+        // a single song
+        sh.queue(vec![3], Some(3)); assert_eq!((sh.follow(3, 40), sh.round(3)), (None, 3)); sh.repeat.store(1, Relaxed); sh.shuffle.store(true, Relaxed); assert_eq!(sh.follow(3, 40), Some(3));
     }
     #[test]
     fn next_and_back_follow_the_order() {

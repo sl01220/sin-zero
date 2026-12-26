@@ -51,6 +51,8 @@ Press B while a song plays: ring, disc or lines.
 | Z, C | 10 seconds back, forward |
 | S, D, A | quieter, louder, mute |
 | 0 to 9 | type the number of a song in its folder, Enter goes there at once |
+| R | repeat: all songs of the folder, this song, off |
+| J | shuffle on, off |
 | Tab | menu |
 | L, G | songs, search in the songs |
 | M | ENDLESS |
