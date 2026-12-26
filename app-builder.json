@@ -13,10 +13,10 @@
     "screenshots": [
       "store/screenshots/1-ring.png",
       "store/screenshots/2-disc.png",
-      "store/screenshots/3-3d-sound.png",
-      "store/screenshots/4-endless.png",
-      "store/screenshots/5-folders.png",
-      "store/screenshots/6-eq.png"
+      "store/screenshots/3-lines.png",
+      "store/screenshots/4-3d-sound.png",
+      "store/screenshots/5-endless.png",
+      "store/screenshots/6-folders.png"
     ],
     "icon": "icon.png",
     "license": "MIT",
