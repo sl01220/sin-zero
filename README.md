@@ -2,7 +2,9 @@
 
 A music player for the M5Stack CardputerZero, with 3D sound for headphones and endless music made on the device.
 
-![The start of Sin Zero](docs/start.gif)
+![The first start of Sin Zero: headphones, looks, 3D sound, ENDLESS, EQ and search](docs/intro.gif)
+
+*The intro for the very first start. It comes with one of the next versions.*
 
 ## What it does
 
@@ -11,6 +13,10 @@ A music player for the M5Stack CardputerZero, with 3D sound for headphones and e
 - **ENDLESS:** focus, lo-fi, calm and sleep music that is made while it plays, with rain, sea, noise and drums to mix in. The page says what research does and doesn't show about each one.
 - **EQ and more:** bass, warmth, speed, pitch, stereo width, loudness, and sound tests from 20 Hz to 20 kHz.
 - **Battery saver:** with the screen off and no plug, unused Wi-Fi and Bluetooth rest until the screen comes back.
+
+## Start
+
+![The usual start](docs/start.gif)
 
 ## Looks
 
