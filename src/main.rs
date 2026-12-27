@@ -184,6 +184,7 @@ fn main() {
         while from.elapsed().as_secs() < 100 && step < 4 {
             std::thread::sleep(std::time::Duration::from_millis(100));
             let g = t.poll();
+            if step == 2 && sh.lost.swap(false, Relaxed) { println!("refused"); t.lost(); step = 1; }
             let say = |m: String| println!("{:.1} s: {m}", from.elapsed().as_secs_f32());
             if step == 0 && !t.busy { say(format!("{} songs, first {:?}, note '{}'", t.hits.len(), t.hits.first(), t.note)); if t.hits.is_empty() { break; } t.enter(); step = 1; }
             else if let Some(g) = g { say(format!("{g:?}")); *sh.guest.lock().unwrap() = Some(g); sh.pick.store(GUEST, Relaxed); sh.playing.store(true, Relaxed); step = 2; }
@@ -460,6 +461,8 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
         let far = sh.playing.load(Relaxed) && sh.guest.lock().unwrap().as_ref().is_some_and(|g| player::net(&g.0));
         radios.tick(light.dark() && !typing && !far && sh.set.get(fx::Id::Saver) == 1, status::power);
         if let Some(g) = tube.poll() { *sh.guest.lock().unwrap() = Some(g); sh.pick.store(GUEST, Relaxed); sh.playing.store(true, Relaxed); nav.go(Page::Player); glide = None; typing = false; tube.close(); }
+        // a link that gave no sound: back to its page, which says so
+        if sh.lost.swap(false, Relaxed) && !typing { nav.go(Page::Player); glide = None; typing = true; tube.lost(); }
         // the song that plays from a link is on the disk now: a jump and the next start need no network
         if !sh.dj.load(Relaxed) && let Some((l, f)) = tube.done.take() && let Some(g) = sh.guest.lock().unwrap().as_mut() && g.0 == l { g.0 = f; }
         let ink = nav.ink(&sh.set);

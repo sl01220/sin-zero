@@ -47,7 +47,7 @@ pub struct Shared {
     /// Seconds the song lasts at normal speed, 0 while unknown; a song asked for by number, plus 1.
     pub length: AtomicU32, pub pick: AtomicU32, pub yaw: AtomicI32, pub level: AtomicU32, pub dead: AtomicBool,
     /// A song was asked for and no sound of it has come yet.
-    pub loading: AtomicBool,
+    pub loading: AtomicBool, /** A link gave no sound at all: the page it came from has to say so. */ pub lost: AtomicBool,
     /// Played instead of a song from the list: file, title, artist.
     pub guest: Mutex<Option<(String, String, String)>>,
     /// Longest time one block took, in microseconds; a block lasts 10667.
@@ -258,6 +258,8 @@ pub fn intro(zero: &Mutex<std::time::Instant>, tap: &crate::spectrum::Tap, stop:
 }
 pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
     { let (s, l) = (sh.clone(), songs.clone()); std::thread::spawn(move || measure(s, l)); }
+    #[cfg(test)]
+    let speakers = |_: Option<String>, _: u32| Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().ok();
     let Some(mut out) = speakers(sink.clone(), 60) else { sh.dead.store(true, Relaxed); return };
     let mut pipe = out.stdin.take().unwrap();
     // SAFETY: our own pipe. A short one, so keys and head turns are heard at once.
@@ -272,7 +274,8 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
     let (mut opener, mut waits, mut warm, mut hold, mut turned, mut key) = (Opener::default(), false, false, None::<std::time::Instant>, None::<std::time::Instant>, None::<std::time::Instant>);
     // `edge`: the sound as a whole; `rise`: a song that a key asked for; `eye`: what the picture sees, always quick; `heard`: not muted
     let (mut edge, mut rise, mut eye, mut heard) = (Edge { at: 0.0 }, Edge { at: 1.0 }, Edge { at: 0.0 }, Edge { at: 1.0 });
-    let mut tries = 0;
+    // a link that broke off: how often, where last, and no new try before then. Asking on and on gets us refused for longer
+    let (mut tries, mut broke, mut pause) = (0, 0f64, None::<std::time::Instant>);
     let (mut flick, mut throw) = (Flick::default(), None::<Throw>);
     // the song a key ended plays on until it has faded; `slow`: what the timer and the closing leave; `paused`: this edge is a pause
     let (mut tail, mut slow, mut paused, mut follow) = (None::<(Child, Resample, Edge)>, 1f32, true, false);
@@ -308,6 +311,8 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
         let pick = sh.pick.swap(0, Relaxed) as usize;
         if pick == GUEST as usize { secs = 0.0; new_song(&sh); leave!(); other = true; }
         if (1..=songs.len()).contains(&pick) { *sh.guest.lock().unwrap() = None; n = pick as i32 - 1; sh.song.store(n as u32, Relaxed); secs = 0.0; new_song(&sh); leave!(); other = true; }
+        if other { (tries, broke, pause) = (0, 0.0, None); }
+        let resting = pause.is_some_and(|t| std::time::Instant::now() < t);
         let mut jump = sh.jump.swap(0, Relaxed);
         // held at the end of a song, the key would run through the next ones too: it has to be pressed again
         if sh.press.swap(false, Relaxed) { ended = false; }
@@ -430,14 +435,14 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
                 if let (Some(c), w) = opener.open(&p, 0.0, stretch) { next = Some((p, stretch, c, w)); }
             }
             if dec.is_none() && secs == 0.0 && let Some((p, s, c, w)) = next.take() { if p == sh.path(&songs) && s == stretch { (dec, warm, waits) = (Some(c), w, true); res = Resample::default(); } else { end(Some(c)); } }
-            if dec.is_none() && settled { (dec, warm) = opener.open(&sh.path(&songs), secs as f32, stretch); (res, waits) = (Resample::default(), true); }
+            if dec.is_none() && settled && !resting { (dec, warm) = opener.open(&sh.path(&songs), secs as f32, stretch); (res, waits) = (Resample::default(), true); }
             // nobody waits for a song here: until it has sound there is silence, and every key still works
-            let mut over = dec.is_none() && settled;
+            let mut over = dec.is_none() && settled && !resting;
             if waits && let Some(d) = &dec { match has(d) {
                 // a moment without a key, or the songs between two presses would be heard
                 Has::Enough => waits = turned.is_some_and(|t| t.elapsed() < Duration::from_millis(250)),
                 // the waiting one can't open it: the slow way can, if any
-                Has::Empty if warm => { end(dec.take()); (dec, warm) = (cold(&sh.path(&songs), secs as f32, stretch), false); }
+                Has::Empty if warm && !net(&sh.path(&songs)) => { end(dec.take()); (dec, warm) = (cold(&sh.path(&songs), secs as f32, stretch), false); }
                 Has::Empty => over = true,
                 Has::Nothing => {}
             } }
@@ -456,7 +461,14 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
                 if let Some(k) = key.take() { eprintln!("load: {} ms from the last key, {}", k.elapsed().as_millis(), if warm { "warm" } else { "cold" }); }
             }
             // it broke off in the middle: again from here, a few times
-            if secs == 0.0 { tries = 0; } if over && far && tries < 4 && secs + 5.0 < sh.length.load(Relaxed) as f64 { tries += 1; end(dec.take()); (over, waits, rise) = (false, true, Edge { at: 0.0 }); eprintln!("play: the link broke off at {secs:.0} s"); }
+            if secs > broke + 30.0 { tries = 0; }
+            if over && far && tries < if secs == 0.0 { 1 } else { 4 } && (secs == 0.0 || secs + 5.0 < sh.length.load(Relaxed) as f64) {
+                tries += 1; broke = secs; pause = Some(std::time::Instant::now() + Duration::from_secs(2 * tries)); end(dec.take()); (over, waits, rise) = (false, true, Edge { at: 0.0 }); eprintln!("play: the link broke off at {secs:.0} s, try {tries}");
+            } else if over && far && secs == 0.0 {
+                // refused for good: it ends here, nothing else starts by itself
+                eprintln!("play: the link gives no sound"); end(dec.take()); (over, waits) = (false, true); *sh.guest.lock().unwrap() = None; new_song(&sh);
+                sh.playing.store(false, Relaxed); sh.loading.store(false, Relaxed); sh.lost.store(true, Relaxed);
+            }
             old_song!(rate);
             if over {
                 over!(); }
@@ -526,6 +538,20 @@ mod tests {
     use super::*;
     #[test]
     fn jumps_stay_inside_the_song() { assert_eq!([seek(5.0, -10, 100), seek(95.0, 10, 100), seek(95.0, 10, 0), seek(50.0, 10, 100), seek(500.0, 0, 100)], [0.0, 100.0, 105.0, 60.0, 100.0]); }
+    /// A server that hangs up on everybody counts how often it is asked: a refused link is no reason to ask on and on.
+    #[test]
+    fn a_refused_link_is_given_up() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let url = format!("https://{}/song", l.local_addr().unwrap());
+        let asked = Arc::new(AtomicU32::new(0)); let a = asked.clone();
+        std::thread::spawn(move || for s in l.incoming() { a.fetch_add(1, Relaxed); drop(s); });
+        let sh = Arc::new(Shared::default()); let songs = Songs::new(vec!["/none/a.mp3".into()]);
+        sh.queue(vec![0], Some(0)); *sh.guest.lock().unwrap() = Some((url, "a".into(), "b".into())); sh.pick.store(GUEST, Relaxed); sh.playing.store(true, Relaxed);
+        let (s, t) = (sh.clone(), std::time::Instant::now()); let h = std::thread::spawn(move || run(s, songs, Some("sin-zero-test".into())));
+        while !sh.lost.load(Relaxed) && t.elapsed().as_secs() < 60 { std::thread::sleep(Duration::from_millis(50)); }
+        let took = t.elapsed(); std::thread::sleep(Duration::from_secs(3)); let n = asked.load(Relaxed);
+        assert!(sh.lost.load(Relaxed) && !sh.playing.load(Relaxed) && sh.guest.lock().unwrap().is_none(), "not given up: asked {n} times, dead {}, loading {}", sh.dead.load(Relaxed), sh.loading.load(Relaxed));
+        sh.stop.store(true, Relaxed); let _ = h.join(); println!("asked {n} times in {took:?}"); assert!(n <= 8, "asked {n} times");
+    }
     #[test]
     fn a_waiting_ffmpeg_gives_the_same_sound() {
         let d = std::env::temp_dir().join(format!("sin-open-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); let f = d.join("it's 1.flac"); let f = f.to_str().unwrap();

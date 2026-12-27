@@ -22,7 +22,7 @@ fn parse(l: &str) -> Option<Said> {
 #[derive(Default)]
 #[allow(dead_code)]
 pub struct Tube { pub words: String, asked: String, pub hits: Vec<Hit>, pub pick: usize, pub note: String, pub busy: bool, /** A song just saved: its file. */ pub kept: Option<String>, kid: Option<(Child, Receiver<Said>)>, ready: bool, wait: Option<String>,
-    /** A song that plays from a link is on the disk now: the link and the file. */ pub done: Option<(String, String)>, /** Since when the page is closed; the helper stays a while. */ shut: Option<Instant>, loads: bool, /** The chosen song rests since then; looked up already. */ rest: Option<Instant>, seen: Vec<String> }
+    /** A song that plays from a link is on the disk now: the link and the file. */ pub done: Option<(String, String)>, /** Since when the page is closed; the helper stays a while. */ shut: Option<Instant>, loads: bool, /** The chosen song rests since then; looked up already. */ rest: Option<Instant>, seen: Vec<String>, /** The song asked for last, and that it got a second link already. */ last: String, again: bool }
 impl Tube {
     /// Starts the helper; it needs some seconds, meanwhile the user types.
     pub fn open(&mut self) {
@@ -39,6 +39,12 @@ impl Tube {
     }
     /// The page closes. The helper stays: a song may still load, and the next search starts at once.
     pub fn close(&mut self) { if self.kid.is_none() || !self.ready { self.end(); return; } self.shut = Some(Instant::now()); (self.busy, self.rest) = (false, None); self.note.clear(); }
+    /// The link of the song gave no sound. A new one often does: asked for once, then it is up to the user.
+    pub fn lost(&mut self) {
+        self.open();
+        if self.again || self.last.is_empty() { self.note = "YouTube refused this song. Try later".into(); return; }
+        self.again = true; let l = format!("G {}", self.last); self.ask(l, "Trying a new link...");
+    }
     fn end(&mut self) { if let Some((mut k, _)) = self.kid.take() { let _ = k.kill(); let _ = k.wait(); } (self.busy, self.ready, self.wait, self.loads, self.shut, self.rest) = (false, false, None, false, None, None); self.note.clear(); }
     fn ask(&mut self, l: String, note: &str) {
         self.note = note.into(); self.busy = true;
@@ -51,7 +57,7 @@ impl Tube {
         let w = self.words.trim().to_string();
         if self.busy || w.is_empty() { return; }
         if w != self.asked { self.asked = w.clone(); self.hits.clear(); self.seen.clear(); self.pick = 0; self.ask(format!("S {w}"), "Searching..."); }
-        else if let Some(h) = self.hits.get(self.pick) { let l = format!("G {}", h.id); self.ask(l, "Starting..."); }
+        else if let Some(h) = self.hits.get(self.pick) { (self.last, self.again) = (h.id.clone(), false); let l = format!("G {}", h.id); self.ask(l, "Starting..."); }
     }
     pub fn go(&mut self, by: i32) { if !self.hits.is_empty() { self.pick = (self.pick as i32 + by).rem_euclid(self.hits.len() as i32) as usize; self.rest = Some(Instant::now()); } }
     pub fn key(&mut self, code: u16) {
@@ -103,5 +109,13 @@ mod tests {
         assert_eq!(parse("T\tGetting it\n"), Some(Said::Tell("Getting it".into())));
         t.enter(); t.go(1);
         assert!(t.poll().is_none());
+    }
+    #[test]
+    fn a_refused_song_gets_one_new_link() {
+        // a helper that is still starting: what is asked waits
+        let mut k = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap(); let _ = k.stdout.take();
+        let mut t = Tube::default(); t.kid = Some((k, channel().1)); t.last = "ab".into();
+        t.lost(); assert_eq!((t.busy, t.wait.take().as_deref(), t.note.as_str()), (true, Some("G ab"), "Trying a new link..."));
+        t.busy = false; t.lost(); assert_eq!((t.busy, t.wait.is_none()), (false, true)); assert!(t.note.contains("refused"));
     }
 }

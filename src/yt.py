@@ -24,6 +24,8 @@ def renew():
     # the one before stays, in case the new one doesn't start
     for o in have()[2:]: shutil.rmtree(DLP+'/'+o,ignore_errors=True)
     for o in glob.glob(DLP+'/new-*'): shutil.rmtree(o,ignore_errors=True)
+# extras of yt-dlp that are not needed here: without them it starts much sooner
+for k in ('Cryptodome','Crypto','requests','urllib3','curl_cffi','websockets','brotli','brotlicffi','mutagen','secretstorage','xattr'): sys.modules[k]=None
 late=''
 try: renew()
 except Exception as x: late=str(x); say('N','yt-dlp is not renewed: %s'%late[:200])
@@ -65,17 +67,28 @@ def due(r):
     # YouTube refuses a new link for its first seconds, and says until when
     w=(r.get('available_at') or 0)-time.time()
     if w>0: time.sleep(min(w,20)+.3)
-def play(i): r=look(i); due(r); say('F',i,r['url'],*names(r)); say('D',i,'','')
+given=set()
+def fresh(i):
+    # asked for again: with a new link, the one from before may be refused
+    if i in given: had.pop(i,None)
+    given.add(i); return look(i)
+def play(i): r=fresh(i); due(r); say('F',i,r['url'],*names(r)); say('D',i,'','')
 def search(q):
     for r in twice(lambda: find.extract_info('ytsearch15:'+q,download=False))['entries']:
         if r and r.get('duration'): say('R',r['id'],r.get('title') or '',r.get('channel') or '',int(r['duration']))
     say('E')
 DO={'S':search,'G':lambda i: play(i),'W':look}
+shy=[0]
 def do(c,q):
+    # YouTube asked for a sign-in: nothing is looked up ahead for a while, only what somebody asks for
+    if c=='W' and time.time()<shy[0]: return
     try:
         if c in DO: DO[c](q)
     except Exception as x:
+        bot='not a bot' in str(x)
+        if bot: shy[0]=time.time()+900
         if c=='W': say('N','%s: %s'%(q,str(x)[:200])); return
+        if bot: say('N',str(x)[:300]); say('X','YouTube refuses for now. Try later'); return
         say('N',str(x)[:300]); say('X',str(x).replace('ERROR: ','').split('. ')[0][:120] or type(x).__name__)
 def run():
     say('I')
