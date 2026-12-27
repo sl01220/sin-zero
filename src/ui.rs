@@ -664,7 +664,7 @@ pub fn mind(c: &mut Canvas, i: Ink, m: &crate::mind::Mix, pick: usize, slide: &S
 /// All keys, in groups.
 const HELP: [[&[(&str, &str)]; 3]; 2] = [
     [&[("MUSIC", ""), ("Q", "play, pause"), ("W  E", "back, next"), ("Z  C", "10 seconds"), ("0 - 9", "song number"), ("R  J", "repeat, shuffle"), ("P  N", "DJ, presets")], &[("SOUND", ""), ("S D A", "volume, mute")], &[("LISTS", ""), ("F Z X C", "move, change"), ("ENTER", "choose")]],
-    [&[("SCREEN", ""), ("B  V", "next look"), ("U  I", "darker, brighter"), ("O", "off"), ("G", "sleep timer")], &[("PAGES", ""), ("TAB", "main menu"), ("L", "songs, G: find"), ("M", "endless"), ("T", "sound tests"), ("K", "player"), ("ESC", "back, hold: close")], &[]]];
+    [&[("SCREEN", ""), ("B  V", "next look"), ("U  I", "darker, brighter"), ("O", "off"), ("G", "sleep timer")], &[("PAGES", ""), ("TAB", "main menu"), ("L", "songs, G: find"), ("M  Y", "endless, youtube"), ("T", "sound tests"), ("K", "player"), ("ESC", "back, hold: close")], &[]]];
 pub fn help(c: &mut Canvas, i: Ink) {
     title(c, i, "KEYS", &[("H", "close"), ("ENTER", "intro")]);
     for (x, to, side) in [(8, 56, 0), (166, 202, 1)].map(|(x, to, s)| (x, to, HELP[s])) {
@@ -682,5 +682,29 @@ pub fn credits(c: &mut Canvas, i: Ink, coin: bool) {
     c.qr(191, 30, 121, coin); c.mid(&F.j10, if coin { "Donate Bitcoin" } else { "github.com/sl01220" }, 251.5, 156, TEXT);
 }
 
-// ---------- only in the user's own build
+// ---------- YouTube
 
+pub fn youtube(c: &mut Canvas, i: Ink, t: &crate::tube::Tube) {
+    c.px.fill(BLACK);
+    let mut x = c.text(&F.j10, "YOUTUBE", 8, 9, i.accent) + 10; c.rect(4, 29, 312, 1, TEXT);
+    let mut w = t.words.as_str();
+    while F.t16.width(w) > 300 - x { w = &w[1..]; }
+    if !w.is_empty() { x = c.text(&F.t16, w, x, 8, TEXT); if w.ends_with(' ') { x += 1; } }
+    c.rect(x + 2, 7, 2, 13, LIT);
+    let first = t.pick.saturating_sub(2).min(t.hits.len().saturating_sub(4));
+    for (k, h) in t.hits.iter().enumerate().skip(first).take(4) {
+        let (y, s) = (34 + (k - first) as i32 * 26, clock(h.secs));
+        if k == t.pick { rim(c, 4, y, 312, 25, 5.0, 0.0, 2.0 * i.part); }
+        c.right(&F.t14, &s, 306, y + 8, TEXT); c.text(&F.t14, &F.t14.fit(&F.clean(&h.title), 282 - F.t14.width(&s)), 12, y + 8, TEXT);
+    }
+    if t.hits.is_empty() && t.note.is_empty() { c.mid(&F.t14, "Type, then ENTER", 160.0, 82, i.accent); }
+    if !t.note.is_empty() {
+        if let Some((w, k)) = t.note.strip_suffix('%').and_then(|n| n.rsplit_once(' ')).and_then(|(w, k)| Some((w, k.parse::<u32>().ok()?))) {
+            let e = c.text(&F.j10, w, 8, 152, TEXT) + 6; count(c, &F.j10, &k.to_string(), "000", e, 152, TEXT);
+            let e = c.text(&F.j10, "%", e + spread(&F.j10, "000") + 1, 152, TEXT) + 12; bar(c, e, 157, 311 - e, k as f32 / 100.0, 0.0);
+        } else { c.text(&F.j10, &F.j10.fit(&t.note, 303), 8, 152, TEXT); }
+    } else if t.hits.is_empty() { keys(c, 149, &[("ENTER", "search"), ("ESC", "back")], &[]); } else {
+        #[allow(unused_mut)] let mut k = vec![("ENTER", "play"), ("ESC", "back")];
+        keys(c, 149, &k, &[]);
+    }
+}

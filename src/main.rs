@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 mod dj; mod dsp; mod find; mod fx; mod gfx; mod intro; mod keylog; mod keys; mod last; mod mind; mod mixer; mod moves; mod nav; mod player; mod radio; mod rank; mod screen; mod start;
 mod status; mod tone; mod ui;
+mod tube;
 #[path = "../spectrum/src/spectrum.rs"] mod spectrum;
 #[path = "../spectrum/src/looks.rs"] mod looks;
 use gfx::*; use player::*; use screen::*;
@@ -172,6 +173,26 @@ fn main() {
         let t = std::thread::spawn(move || player::run(s, l, Some(k)));
         for i in 1..=tone::TESTS.len() as u32 { sh.test.store(i, Relaxed); std::thread::sleep(std::time::Duration::from_millis(args[2].parse::<u64>().unwrap_or(3) * 1000)); println!("{} {} Hz, longest block {} us, level {}", tone::TESTS[i as usize - 1].name, sh.hz.load(Relaxed), sh.work.swap(0, Relaxed), sh.level.swap(0, Relaxed)); }
         sh.stop.store(true, Relaxed); let _ = t.join();
+        return;
+    }
+    if args.len() == 4 && args[1] == "--tube" {
+        // --tube WORDS SINK: searches and plays the first song to a named sink
+        let (s, k, l) = (sh.clone(), args[3].clone(), songs.clone());
+        let w = std::thread::spawn(move || player::run(s, l, Some(k)));
+        let (mut t, from, mut step) = (tube::Tube::default(), std::time::Instant::now(), 0);
+        t.words = args[2].clone(); t.open(); t.enter();
+        while from.elapsed().as_secs() < 100 && step < 4 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let g = t.poll();
+            let say = |m: String| println!("{:.1} s: {m}", from.elapsed().as_secs_f32());
+            if step == 0 && !t.busy { say(format!("{} songs, first {:?}, note '{}'", t.hits.len(), t.hits.first(), t.note)); if t.hits.is_empty() { break; } t.enter(); step = 1; }
+            else if let Some(g) = g { say(format!("{g:?}")); *sh.guest.lock().unwrap() = Some(g); sh.pick.store(GUEST, Relaxed); sh.playing.store(true, Relaxed); step = 2; }
+            else if step == 1 && !t.busy { say(t.note.clone()); break; }
+            else if step == 2 && sh.at.load(Relaxed) > 3000 { say(format!("plays, level {}, {} s long", sh.level.load(Relaxed), sh.length.load(Relaxed))); 
+                step = 3; }
+            else if step == 3 && !t.busy { say(t.note.clone()); step = 4; }
+        }
+        sh.stop.store(true, Relaxed); let _ = w.join();
         return;
     }
     if args.len() == 4 && args[1] == "--first" {
@@ -346,6 +367,10 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
         // the one that repeats is never over
         if sh.repeat.load(Relaxed) == 2 && let Some(&i) = order.iter().find(|&&i| songs.get(i as usize) == l.path) && i != p.song { to = last::Place { song: i, at: 0 }; }
         // a song that was not saved goes on if its file is still there
+        if let Some(g) = l.guest.as_ref().filter(|g| std::path::Path::new(&g.path).is_file()) {
+            if g.over() { to = last::Place { song: player::step(&order, p.song as i32, 1, songs.len() as i32) as u32, at: 0 }; }
+            else { to.at = g.at; *sh.guest.lock().unwrap() = Some((g.path.clone(), g.title.clone(), g.artist.clone())); }
+        }
         sh.song.store(to.song, Relaxed); sh.spot.store(to.at, Relaxed); sh.at.store(to.at, Relaxed);
         eprintln!("start: song {} waits at {:.1} s", to.song, to.at as f32 / 1000.0);
     }
@@ -355,7 +380,7 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
     let worker = { let (s, l) = (sh.clone(), songs.clone()); std::thread::spawn(move || player::run(s, l, None)) };
     let mut nav = nav::Nav::default(); (nav.look, nav.tab, nav.test, nav.shelf) = (look, tab, test, shelves.from); if endless { nav.page = Page::Endless; }
     let mut seen = 0u32;
-    // while something is typed, every key is typing
+    // the page for YouTube lies over the others: there, every key is typing
     #[allow(unused_mut)] let mut typing = false;
     let mut mute = if played { silent } else { was_mute };
     if early.iter().any(|k| k.1 == 1) { open = None; }
@@ -370,6 +395,7 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
     // the test that is about to start
     let mut asked = None::<usize>;
     let (mut again, mut shown, mut first) = (false, None::<ui::View>, true);
+    let mut tube = tube::Tube::default();
     lap("ready");
     let mut radios = radio::Radios::new(keep.join("radios-off"));
     let mut quit = false;
@@ -433,7 +459,9 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
         sh.deaf.store(dark || nav.page != Page::Player || typing || open.is_some(), Relaxed);
         let far = sh.playing.load(Relaxed) && sh.guest.lock().unwrap().as_ref().is_some_and(|g| player::net(&g.0));
         radios.tick(light.dark() && !typing && !far && sh.set.get(fx::Id::Saver) == 1, status::power);
+        if let Some(g) = tube.poll() { *sh.guest.lock().unwrap() = Some(g); sh.pick.store(GUEST, Relaxed); sh.playing.store(true, Relaxed); nav.go(Page::Player); glide = None; typing = false; tube.close(); }
         // the song that plays from a link is on the disk now: a jump and the next start need no network
+        if !sh.dj.load(Relaxed) && let Some((l, f)) = tube.done.take() && let Some(g) = sh.guest.lock().unwrap().as_mut() && g.0 == l { g.0 = f; }
         let ink = nav.ink(&sh.set);
         let playing = sh.playing.load(Relaxed);
         // the song and its place: a second after a change or a jump, and every 15 s while it plays
@@ -458,6 +486,7 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
         let facts = |kick: bool, tip: bool, grow: f32, nav: &nav::Nav| { let mut v = ui::View { preset: whole.at > 0, record: false, dj: can_dj.then(|| sh.dj.load(Relaxed)), hint: nav.hint(), grow, time: clock.clock, power: clock.battery, run, ..view(&sh, &songs, &folders, |n| known.lock().unwrap().get(key(n)).map_or_else(Default::default, |i| (i.title.clone(), i.artist.clone(), i.secs)), vol, mute, kick, tip, eyed) }; if let Some((t, a, _)) = &told_of { (v.title, v.artist, v.hint) = (t.clone(), a.clone(), false); } v };
         // every page but the player
         let paint = |cv: &mut Canvas| {
+            if typing { return ui::youtube(cv, ink, &tube); }
             match nav.page {
                 Page::Player => {}
                 Page::Menu => menu(cv, ink, &nav, clock, run, 1.0, &shelves, shelf()),
@@ -631,6 +660,11 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
                 let at = falling.take().map_or(0.0, |(_, t)| start::Wake::after(t.elapsed().as_secs_f32()));
                 waking = Some((start::Wake::new(), Instant::now() - std::time::Duration::from_secs_f32(at))); drawn = Instant::now(); log.did(if what == Do::Nothing { "wakes the screen".into() } else { format!("wakes the screen, {what:?}") }); if !own { continue; } }
             if matches!(code, 113..=115 | 224 | 225) { reread = Some(Instant::now()); if code >= 224 && fn_light.is_none() { fn_light = light.percent().map(|p| (p, if code == 225 { 5 } else { -5 })); } log.did("left to the launcher"); continue; }
+            if typing {
+                match (code, val) { (1, 1) => { slide.start(&cv.px, (0, -1), 0); typing = false; tube.close(); } (28 | 96, 1) => { tube.open(); tube.enter(); } (103, _) => tube.go(-1), (108, _) => tube.go(1), _ => tube.key(code) } log.did("typing");
+                continue;
+            }
+            if code == 21 && val == 1 && !nav.typing() && nav.page != Page::Tests && !was.3 { nav.go(Page::Player); glide = None; slide.start(&cv.px, (0, 1), 0); typing = true; tube.open(); log.did("YouTube"); continue; }
             if code == 1 && val == 1 && nav.leaving() { close = Some((start::Close::new((nav.page == Page::Player).then_some(look_of(nav.look))), Instant::now())); turn = None; }
             if nav.page != was.0 {
                 turn = None;
@@ -791,7 +825,7 @@ fn view(sh: &Shared, songs: &player::Songs, folders: &[String], tags: impl Fn(us
     let n = sh.song.load(Relaxed) as usize;
     let (mut t, mut a, mut long) = tags(n);
     let mut folder = folders[n].clone();
-    if let Some(g) = sh.guest.lock().unwrap().as_ref() { (t, a, long) = (g.1.clone(), g.2.clone(), 0); folder = String::new(); }
+    if let Some(g) = sh.guest.lock().unwrap().as_ref() { (t, a, long) = (g.1.clone(), g.2.clone(), 0); folder = "YouTube".into(); }
     if t.is_empty() { t = title(songs.get(n)).to_string(); }
     // its place in the list of the folder it plays from, shuffled or not
     let (number, count) = { let o = sh.list.lock().unwrap(); (o.iter().position(|&s| s as usize == n).map_or(1, |p| p + 1), o.len()) };

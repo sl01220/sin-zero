@@ -13,8 +13,9 @@ A music player for the M5Stack CardputerZero, with 3D sound for headphones and e
 - **Remembers:** the last song waits at the place where you left it. Q or Space goes on.
 - **3D sound:** songs sound as if speakers stood around you in a room, or as if the music walked around you. For headphones.
 - **DJ:** press P and turn the CardputerZero like a record. The song scratches and rewinds with it. It needs the motion sensor, so not on the Lite.
-- **Ready-made sounds:** N goes through slowed, nightcore, 8D, concert, bass, voice, old tape and late night.
+- **Ready-made sounds:** N goes through flat, slowed, nightcore, 8D, concert, bass, voice, old tape and late night.
 - **ENDLESS:** focus, lo-fi, calm and sleep music that is made while it plays, with rain, sea, noise and drums to mix in. The page says what research does and doesn't show about each one.
+- **YouTube:** press Y, type a song and Enter plays it. It needs Wi-Fi. Each time the page starts up it gets the newest [yt-dlp](https://github.com/yt-dlp/yt-dlp) from its own GitHub and checks it before use.
 - **EQ and more:** bass, warmth, speed, pitch, stereo width, loudness, and sound tests from 20 Hz to 20 kHz.
 - **Battery saver:** with the screen off and no plug, unused Wi-Fi and Bluetooth rest until the screen comes back.
 
@@ -64,11 +65,12 @@ Press P, then turn the device.
 | R | repeat: all songs of the folder, this song, off |
 | J | shuffle on, off |
 | P | DJ: turn the device like a record; a hard flick to the left rewinds |
-| N | sound presets: slowed, nightcore, 8D, concert, bass, voice, old tape, late night, off |
+| N | sound presets: flat, slowed, nightcore, 8D, concert, bass, voice, old tape, late night, off |
 | G | sleep timer: 15, 30, 60 minutes, off |
 | Tab | menu |
 | L, G | songs, search in the songs |
 | M | ENDLESS |
+| Y | YouTube: search and play |
 | B or V | next look |
 | O | screen off |
 | K | back to the player |

@@ -95,7 +95,8 @@ impl Sets {
 
 /// A whole sound with one key: every sound setting, the 3D mode and the room. What is not named stands at its start.
 pub struct Whole { pub name: &'static str, pub says: &'static str, mode: u32, size: u32, set: &'static [(Id, i32)] }
-pub const WHOLE: [Whole; 8] = [
+pub const WHOLE: [Whole; 9] = [
+    Whole { name: "FLAT", says: "the song as it was made", mode: 0, size: 2, set: &[] },
     Whole { name: "SLOWED", says: "slow, deep, in a big room", mode: 1, size: 1, set: &[(Id::Speed, 85), (Id::Echo, 150), (Id::Bass, 3), (Id::Warm, 20), (Id::Gain, 1)] },
     Whole { name: "NIGHTCORE", says: "fast, high and bright", mode: 0, size: 2, set: &[(Id::Speed, 125), (Id::Treble, 2), (Id::Shine, 20), (Id::Width, 120)] },
     Whole { name: "8D", says: "goes round your head", mode: 2, size: 1, set: &[(Id::Spin, 10), (Id::Echo, 80), (Id::Bass, 2)] },
@@ -115,12 +116,15 @@ impl Presets {
     pub fn new(s: &Sets, mode: u32, size: u32, saved: &str) -> Presets {
         let now = Presets::state(s, mode, size); let mut own = now; let mut at = 0;
         for l in saved.lines() { if let Some((k, v)) = l.split_once(' ') && let Ok(v) = v.trim().parse::<i32>() { match k {
-            "at" => at = (v.max(0) as usize).min(WHOLE.len()), "mode" => own.1 = v.clamp(0, 2) as u32, "size" => own.2 = v.clamp(0, 2) as u32,
+            "on" => at = (v.max(0) as usize).min(WHOLE.len()),
+            // written up to 0.7.6, before FLAT became the first one
+            "at" => at = if v > 0 { (v as usize).saturating_add(1).min(WHOLE.len()) } else { 0 },
+            "mode" => own.1 = v.clamp(0, 2) as u32, "size" => own.2 = v.clamp(0, 2) as u32,
             _ => if let Some(i) = SET.iter().position(|s| s.key == k) && !screen(i) { own.0[i] = v.clamp(SET[i].min, SET[i].max); },
         } } }
         Presets { at, own: if at > 0 { own } else { now }, now }
     }
-    pub fn save(&self) -> String { format!("at {}
+    pub fn save(&self) -> String { format!("on {}
 mode {}
 size {}
 ", self.at, self.own.1, self.own.2) + &(0..N).filter(|&i| !screen(i)).map(|i| format!("{} {}\n", SET[i].key, self.own.0[i])).collect::<String>() }
@@ -247,10 +251,21 @@ mod tests {
         }
         (m, z) = p.next(&s, m, z); assert!(p.at == 0 && (m, z) == (2, 0) && s.save() == mine);
         for change in 0..3 {
-            (m, z) = p.next(&s, m, z); assert_eq!(p.at, 1); let (s, mut m, mut z) = (&s, m, z); match change { 0 => s.step(Id::E1k as usize, 1), 1 => m = 0, _ => z = 0 } p.tuned(s, m, z); assert_eq!(p.at, 0); let (now, was) = (s.save(), (m, z));
+            (m, z) = p.next(&s, m, z); assert_eq!(p.at, 1); let (s, mut m, mut z) = (&s, m, z); match change { 0 => s.step(Id::E1k as usize, 1), 1 => m = (m + 1) % 3, _ => z = 0 } p.tuned(s, m, z); assert_eq!(p.at, 0); let (now, was) = (s.save(), (m, z));
             // the tuned sound stays, and is the one that comes back
             for _ in 0..=WHOLE.len() { (m, z) = p.next(s, m, z); } assert!(p.at == 0 && (m, z) == was && s.save() == now);
         }
+    }
+    #[test]
+    fn flat_is_first_and_leaves_the_song_alone() {
+        let s = Sets::default(); for i in 0..N { s.put(i, SET[i].max); }
+        let (m, _) = Presets::new(&s, 2, 0, "").next(&s, 2, 0); assert!(WHOLE[0].name == "FLAT" && m == 0);
+        for i in (0..N).filter(|&i| !screen(i) && i != Id::Balance as usize && i != Id::Swap as usize) { assert_eq!(s.raw(i), SET[i].start, "{}", SET[i].key); }
+        s.put(Id::Balance as usize, 0); s.put(Id::Swap as usize, 0);
+        for f in [40.0, 1000.0, 9000.0] { assert!(tone(f, &s).abs() < 0.05, "{f}"); }
+        // an older file still means the same preset
+        for (t, name) in [("at 1\n", "SLOWED"), ("at 8\n", "LATE NIGHT"), ("on 1\n", "FLAT")] { assert_eq!(WHOLE[Presets::new(&s, 0, 2, t).at - 1].name, name); }
+        assert_eq!(Presets::new(&s, 0, 2, "at 0\n").at, 0);
     }
     #[test]
     fn what_is_heard_in_each_mode() {
