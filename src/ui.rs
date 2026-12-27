@@ -84,7 +84,7 @@ fn spot(c: &mut Canvas, n: Option<usize>, all: usize, x: i32, y: i32, h: Rgb) {
 const SLASH: (i32, i32) = (2, 6);
 fn spot_wide(n: usize, all: usize) -> i32 { F.j10.width(&all.to_string()) + 2 * SLASH.0 + SLASH.1 + spread(&F.j10, &"0".repeat(n.to_string().len())) }
 #[derive(Clone, PartialEq)]
-pub struct View { /** 0 off, 1 all, 2 this song. */ pub repeat: u8, pub shuffle: bool, pub title: String, pub artist: String, pub folder: String, /** From 1. */ pub number: usize, pub count: usize,
+pub struct View { /** A whole preset is on; the music stops by itself. */ pub preset: bool, pub sleep: bool, /** The record stands in the middle, and the time on it. */ pub record: bool, /** The turntable is on; None: it needs a motion sensor. */ pub dj: Option<bool>, /** 0 off, 1 all, 2 this song. */ pub repeat: u8, pub shuffle: bool, pub title: String, pub artist: String, pub folder: String, /** From 1. */ pub number: usize, pub count: usize,
     /// Length in seconds, 0 while unknown. Volume in percent.
     pub secs: u32, pub length: u32, pub volume: u32,
     /// Loading: asked for, no sound yet. Kick: right now. Tip: show the keys instead of the position.
@@ -166,11 +166,22 @@ fn dotted(c: &mut Canvas, p: &[&str], x: i32, y: i32, k: Rgb) { for (j, r) in p.
 const REPEAT: [&str; 11] = [".........#...", "..#########..", ".#.......#...", "#...........#", "#...........#", "#...........#", "#...........#", "#...........#", "...#.......#.", "..#########..", "...#........."];
 const ONE: [&str; 5] = [".#", "##", ".#", ".#", ".#"];
 const SHUFFLE: [&str; 9] = ["..........#..", "###.....####.", "...#...#..#..", "....#.#......", ".....#.......", "....#.#......", "...#...#..#..", "###.....####.", "..........#.."];
-/// Repeat and shuffle, small under the song's number: grey while they are off. Each has its key beside it.
+const RECORD: [&str; 11] = ["...#####...", "..#.....#..", ".#..###..#.", "#..#...#..#", "#.#.....#.#", "#.#..#..#.#", "#.#.....#.#", "#..#...#..#", ".#..###..#.", "..#.....#..", "...#####..."];
+const FADERS: [&str; 11] = ["..#...#...#", "..#...#...#", ".###..#...#", ".###..#...#", "..#...#..##", "..#...#..##", "..#..###..#", "..#..###..#", "..#...#...#", "..#...#...#", "..#...#...#"];
+const MOON: [&str; 11] = ["....###....", "..##.#.....", ".#..#......", ".#..#......", "#...#......", "#...#......", "#....#....#", ".#....####.", ".#.......#.", "..##...##..", "....###...."];
+/// From this row on Lines may draw.
+pub const WAVES: i32 = 38;
+/// Repeat, shuffle and the turntable, small under the song's number: grey while they are off. Each has its key beside it.
 fn ways(c: &mut Canvas, v: &View) {
-    let y = if v.look == Look::Lines { 29 } else { 26 }; let k = |on: bool| if on { v.accent } else { DULL };
-    dotted(c, &REPEAT, LEFT, y, k(v.repeat > 0)); if v.repeat == 2 { dotted(c, &ONE, LEFT + 5, y + 3, v.accent); } c.text(&F.j10, "R", LEFT + 18, y + 1, DULL);
-    dotted(c, &SHUFFLE, LEFT, y + 17, k(v.shuffle)); c.text(&F.j10, "J", LEFT + 18, y + 17, DULL);
+    let k = |on: bool| if on { v.accent } else { DULL };
+    // the picture, how far it stands in and down, its key
+    let all = [Some((&REPEAT[..], 0, 0, "R", v.repeat > 0)), Some((&SHUFFLE[..], 0, 1, "J", v.shuffle)), v.dj.map(|on| (&RECORD[..], 1, 0, "P", on)), Some((&FADERS[..], 1, 0, "N", v.preset)), Some((&MOON[..], 1, 0, "G", v.sleep))];
+    let n = all.iter().flatten().count() as i32;
+    for (i, (p, a, b, t, on)) in all.into_iter().flatten().enumerate() {
+        // the waves of Lines run from edge to edge, so there they stand in a row above them; else under each other
+        let (x, y) = if v.look == Look::Lines { (LEFT + i as i32 * (276 / (n - 1)), 25) } else { (LEFT, 26 + i as i32 * 17 - (i == 1) as i32) };
+        dotted(c, p, x + a, y + b, k(on)); if i == 0 && v.repeat == 2 { dotted(c, &ONE, x + 5, y + 3, v.accent); } c.text(&F.j10, t, x + 16, y + 1, DULL);
+    }
 }
 /// Everything of the player but the ring, disc or lines themselves, on black. The two bars are the position on the
 /// left and the volume on the right.
@@ -193,8 +204,8 @@ pub fn player(c: &mut Canvas, v: &View) {
         Look::Ring => {
             let (x, y) = RING;
             volume(c, v, 143);
-            let f = big(form, 74, &[&F.j20, &F.j15, &F.j10]); now(c, f, x as i32 - spread(f, form) / 2, y as i32 - f.cap / 2 - 3, d); c.mid(&F.j10, &end, x, y as i32 + 10, a);
-            if !v.playing { c.pause(x as i32 - 4, y as i32 - 25, 8); }
+            if !v.record { let f = big(form, 74, &[&F.j20, &F.j15, &F.j10]); now(c, f, x as i32 - spread(f, form) / 2, y as i32 - f.cap / 2 - 3, d); c.mid(&F.j10, &end, x, y as i32 + 10, a);
+            if !v.playing { c.pause(x as i32 - 4, y as i32 - 25, 8); } }
         }
         Look::Disc => {
             volume(c, v, 142);
@@ -229,6 +240,32 @@ pub fn player(c: &mut Canvas, v: &View) {
             Look::Lines => { let n = (FLAT.2 as f32 * u).round() as i32; c.rect(if left { 160 - FLAT.1 - n } else { 160 + FLAT.1 }, FLAT.0 - 3, n, 6, TEXT); }
         } } });
     }
+}
+/// The record of the turntable. `angle` in degrees, `v`: its speed, `size`: 0 to 1 while it comes.
+pub struct Spin { pub angle: f32, pub v: f32, pub held: bool, /** The song lies on it. */ pub ready: bool, pub playing: bool, pub secs: u32, pub length: u32, pub size: f32 }
+pub fn record(c: &mut Canvas, s: &Spin) {
+    // it comes out of the ring: as wide as that at first, and dark
+    let ((x, y), u) = (RING, s.size); let r = DISC - (DISC - ROUND) * (1.0 - u); let z = r / DISC; let k = |v: u8| [(v as f32 * u) as u8; 3];
+    c.disc(x, y, r, k(36)); for q in [61.0, 54.0, 47.0, 40.0] { c.arc(x, y, q * z, 1.0, 0.0, 360.0, H, k(88)); }
+    // the light on it: its three colours part with the speed, and swap sides when it runs back; it opens like a fan
+    let g = 9.0 * u; if g < 1.0 { return; }
+    c.light(|c, k| for o in [0.0, 180.0] {
+        let d = s.angle + o + (k - 1) as f32 * s.v.clamp(-4.0, 4.0) * 7.0 * u; let e = |r: f32, g: f32| { let q = (d + g).to_radians(); (x + r * z * q.sin(), y - r * z * q.cos()) };
+        c.poly(&[e(30.0, -g), e(64.0, -g), e(65.0, 0.0), e(64.0, g), e(30.0, g)], TEXT);
+    });
+}
+/// How wide the record is, and the ring it comes out of.
+const DISC: f32 = 66.0;
+const ROUND: f32 = 50.0;
+pub const WIDER: f32 = DISC / ROUND - 1.0;
+/// Its label with the time. While it comes it opens from the middle, over the time that stood there.
+pub fn label(c: &mut Canvas, s: &Spin, a: Rgb) {
+    let (x, y) = RING; let under = (s.size < 1.0).then(|| c.px.clone());
+    c.disc(x, y, 31.0, if s.held { a } else if s.ready { TEXT } else { [150; 3] });
+    let q = s.angle.to_radians(); c.disc(x + 26.0 * q.sin(), y - 26.0 * q.cos(), 2.6, BLACK);
+    let t = clock(s.secs); let w = form(s.length.max(s.secs)); let f = big(w, 46, &[&F.j15, &F.j10]); count(c, f, &t, w, x as i32 - 1 - spread(f, w) / 2, y as i32 - f.cap / 2, BLACK);
+    let ty = y as i32 + 12; if s.held { c.mid(&F.j10, &format!("{:.1}x", s.v), x, ty, BLACK); } else if !s.ready { c.mid(&F.j10, "loads", x, ty, BLACK); } else if !s.playing { c.rect(x as i32 - 4, ty, 3, 8, BLACK); c.rect(x as i32 + 2, ty, 3, 8, BLACK); }
+    if let Some(under) = under { let r = 31.0 * s.size; for j in y as i32 - 33..y as i32 + 33 { for i in x as i32 - 33..x as i32 + 33 { if (i as f32 + 0.5 - x).powi(2) + (j as f32 + 0.5 - y).powi(2) > r * r { let n = (j * W + i) as usize; c.px[n] = under[n]; } } } }
 }
 /// A short sign while the light or, away from the player, the volume is changed. On the player it stands in for the
 /// time, on the other pages for the head line, in Lines under the names and in the menu beside them.
@@ -422,8 +459,9 @@ fn slot(t: &str) -> String { match t.split_once(' ') { Some((n, e)) if n.parse::
 /// One of several words. The arrows stand as far apart as the longest one needs, w, and the word in the middle of that.
 /// The picked one shows the keys that change it. All of it ends at `right`.
 fn choice(c: &mut Canvas, t: &str, w: i32, right: i32, y: i32, k: Rgb) {
-    let (t, a, b) = (slot(t), F.j10.width("Z") + 8, F.j10.width("C") + 8); let end = right - b - 4; let x = end - w - 4 - a;
-    c.text(&F.t14, &t, end - w + (w - F.t14.width(&t)) / 2, y, k);
+    // in the middle between its two keys
+    let (a, b) = (F.j10.width("Z") + 8, F.j10.width("C") + 8); let end = right - b - 4; let x = end - w - 4 - a;
+    c.text(&F.t14, t, end - w + (w - F.t14.width(t)) / 2, y, k);
     if k == LIT { cap(c, "C", end + 4, y - 3); cap(c, "Z", x, y - 3); } else { c.tri(end + 9, y, 9, k, true); c.tri(x + 5, y, 9, k, false); }
 }
 /// The width of the longest of them.
@@ -625,13 +663,23 @@ pub fn mind(c: &mut Canvas, i: Ink, m: &crate::mind::Mix, pick: usize, slide: &S
 
 /// All keys, in groups.
 const HELP: [[&[(&str, &str)]; 3]; 2] = [
-    [&[("MUSIC", ""), ("Q", "play, pause"), ("W  E", "back, next"), ("Z  C", "10 seconds"), ("0 - 9", "song number"), ("R  J", "repeat, shuffle")], &[("SOUND", ""), ("S  D", "quieter, louder"), ("A", "mute")], &[("LISTS", ""), ("F Z X C", "move, change"), ("ENTER", "choose")]],
-    [&[("SCREEN", ""), ("B  V", "next look"), ("U  I", "darker, brighter"), ("O", "off")], &[("PAGES", ""), ("TAB", "main menu"), ("L", "songs, G: find"), ("M", "endless"), ("T", "sound tests"), ("K", "player"), ("ESC", "back, hold: close")], &[]]];
+    [&[("MUSIC", ""), ("Q", "play, pause"), ("W  E", "back, next"), ("Z  C", "10 seconds"), ("0 - 9", "song number"), ("R  J", "repeat, shuffle"), ("P  N", "DJ, presets")], &[("SOUND", ""), ("S D A", "volume, mute")], &[("LISTS", ""), ("F Z X C", "move, change"), ("ENTER", "choose")]],
+    [&[("SCREEN", ""), ("B  V", "next look"), ("U  I", "darker, brighter"), ("O", "off"), ("G", "sleep timer")], &[("PAGES", ""), ("TAB", "main menu"), ("L", "songs, G: find"), ("M", "endless"), ("T", "sound tests"), ("K", "player"), ("ESC", "back, hold: close")], &[]]];
 pub fn help(c: &mut Canvas, i: Ink) {
     title(c, i, "KEYS", &[("H", "close"), ("ENTER", "intro")]);
     for (x, to, side) in [(8, 56, 0), (166, 202, 1)].map(|(x, to, s)| (x, to, HELP[s])) {
         for (n, (k, t)) in side.into_iter().flatten().enumerate() { let y = 26 + n as i32 * 12; c.text(&F.j10, k, x, y, if t.is_empty() { i.accent } else { TEXT }); c.text(&F.j10, t, to, y, TEXT); }
     }
+}
+
+/// Who made it, as in the other apps.
+pub fn credits(c: &mut Canvas, i: Ink, coin: bool) {
+    title(c, i, "CREDITS", &[("ESC", "menu"), ("ENTER", if coin { "github" } else { "bitcoin" })]);
+    c.light(|q, k| q.eye(12.0 + (k - 1) as f32 * 2.0, 36.0, 48.0, TEXT)); c.text(&F.j20, "sl01220", 72, 42, TEXT);
+    for (n, (k, t)) in [("FROM", "Taiwan"), ("SCHOOL", "High school, year 1"), ("INSTA", "@sl01220"), ("REDDIT", "u/sl01220"), ("FONTS", "Jersey, Terminus"), ("EARS", "MIT KEMAR")].iter().enumerate() {
+        let y = 76 + n as i32 * 15; c.text(&F.j10, k, 12, y, i.accent); c.text(&F.j10, t, 65, y, TEXT);
+    }
+    c.qr(191, 30, 121, coin); c.mid(&F.j10, if coin { "Donate Bitcoin" } else { "github.com/sl01220" }, 251.5, 156, TEXT);
 }
 
 // ---------- only in the user's own build

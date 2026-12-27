@@ -1,4 +1,5 @@
 //! Plays a list of files: ffmpeg opens them, the room turns them, pacat plays them.
+use crate::dj::{Deck, Flick, Hand, Throw};
 use crate::dsp::*;
 use crate::fx::*;
 use crate::mind;
@@ -23,6 +24,8 @@ pub struct Shared {
     /// The playing order, as song numbers; empty: as they are. What has been played lately, for the spectrum.
     pub order: Mutex<Vec<u32>>, /** The same songs as they stand in the list: a song keeps its number while it is shuffled. */ pub list: Mutex<Vec<u32>>,
     /// 0: stop after the last song, 1: begin again, 2: this song again.
+    /// The turntable is on; and the hand on it does not count now.
+    pub dj: AtomicBool, pub deaf: AtomicBool, /** The song lies on it; the hand is on it; how fast it runs, as the bits of an f32. */ pub ready: AtomicBool, pub held: AtomicBool, pub speed: AtomicU32,
     pub repeat: AtomicU32, pub shuffle: AtomicBool, pub tap: crate::spectrum::Tap,
     /// The test sound: which (0 none), the pitch asked for, the pitch heard now, "I hear it", the stage and
     /// the results in Hz (0: not heard).
@@ -72,12 +75,20 @@ fn decoder(input: &[&str], stretch: f32, stdin: Stdio) -> Option<Child> {
     child(Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-threads", "1", "-filter_threads", "1"]).args(input).args(["-vn", "-af", &chain, "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]).stdin(stdin).stdout(Stdio::piped()))
 }
 /// Starts from nothing: slow, but it opens whatever ffmpeg can.
-fn cold(f: &str, from: f32, stretch: f32) -> Option<Child> { decoder(&["-ss", &format!("{from:.2}"), "-i", f], stretch, Stdio::null()) }
-fn spare(stretch: f32) -> Option<Child> { decoder(&["-f", "concat", "-safe", "0", "-protocol_whitelist", "file,pipe", "-i", "pipe:0"], stretch, Stdio::piped()) }
+fn cold(f: &str, from: f32, stretch: f32) -> Option<Child> {
+    let s = format!("{from:.2}"); let mut a = vec!["-ss", &s, "-i", f];
+    if net(f) { a.splice(0..0, ["-rw_timeout", "15000000", "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "5"]); }
+    decoder(&a, stretch, Stdio::null())
+}
+/// A song that comes over the network while it plays.
+pub fn net(f: &str) -> bool { f.starts_with("https://") }
+/// Such a link says itself how long the song is.
+fn told(f: &str) -> Option<u32> { if !net(f) { return None; } f.split(['?', '&']).find_map(|p| p.strip_prefix("dur=")?.parse::<f32>().ok()).map(|s| s.round() as u32) }
+fn spare(stretch: f32) -> Option<Child> { decoder(&["-f", "concat", "-safe", "0", "-protocol_whitelist", "file,pipe,https,tls,tcp,http,crypto", "-i", "pipe:0"], stretch, Stdio::piped()) }
 /// The list for a waiting ffmpeg. None: a name it can't say.
 fn list(f: &str, from: f32) -> Option<String> {
-    if f.contains(['\n', '\r']) || !f.starts_with('/') { return None; }
-    Some(format!("ffconcat version 1.0\nfile 'file:{}'\n{}", f.replace('\'', "'\\''"), if from > 0.0 { format!("inpoint {from:.2}\n") } else { String::new() }))
+    if f.contains(['\n', '\r']) || !f.starts_with('/') && !net(f) { return None; }
+    Some(format!("ffconcat version 1.0\nfile '{}{}'\n{}", if net(f) { "" } else { "file:" }, f.replace('\'', "'\\''"), if from > 0.0 { format!("inpoint {from:.2}\n") } else { String::new() }))
 }
 /// Songs being opened: the waiting ffmpeg, and which stretch it was started with.
 #[derive(Default)]
@@ -201,7 +212,9 @@ fn measure(sh: Arc<Shared>, songs: Songs) {
     while !sh.stop.load(Relaxed) {
         let n = sh.path(&songs);
         if n != known {
-            known = n; sh.length.store(0, Relaxed);
+            // the same song, now from the disk: its length is known
+            let same = net(&known) && !net(&n) && long > 0 && sh.length.load(Relaxed) == long; known = n; if same { continue; }
+            sh.length.store(0, Relaxed); if let Some(s) = told(&known) { long = s; continue; }
             let o = Command::new("timeout").args(["5", "ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", &known]).stdin(Stdio::null()).stderr(Stdio::null()).output();
             let secs = o.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f32>().ok()).unwrap_or(0.0);
             long = secs.round() as u32;
@@ -216,9 +229,9 @@ fn new_song(sh: &Shared) { sh.jump.store(0, Relaxed); sh.length.store(0, Relaxed
 /// Where a jump leads: never before the start, nor behind the end once the length is known (0: not yet).
 fn seek(secs: f64, jump: i32, length: u32) -> f64 { let t = (secs + jump as f64).max(0.0); if length > 0 { t.min(length as f64) } else { t } }
 /// The way to the speakers: raw samples go in.
-fn speakers(sink: Option<String>) -> Option<Child> {
+fn speakers(sink: Option<String>, late: u32) -> Option<Child> {
     let mut c = Command::new("pacat");
-    c.args(["--playback", "--raw", "--format=float32le", "--rate=48000", "--channels=2", "--latency-msec=60", "--client-name=Sin Zero"]).stdin(Stdio::piped()).stdout(Stdio::null());
+    c.args(["--playback", "--raw", "--format=float32le", "--rate=48000", "--channels=2", &format!("--latency-msec={late}"), "--client-name=Sin Zero"]).stdin(Stdio::piped()).stdout(Stdio::null());
     if let Some(s) = sink { c.arg(format!("--device={s}")); }
     child(&mut c)
 }
@@ -226,7 +239,7 @@ fn speakers(sink: Option<String>) -> Option<Child> {
 /// the speakers it still goes into the tap, so the looks move all the same. Stop: it fades out softly in a quarter of a second.
 pub fn intro(zero: &Mutex<std::time::Instant>, tap: &crate::spectrum::Tap, stop: &AtomicBool, mute: &AtomicBool) {
     let mut heard = Edge { at: if mute.load(Relaxed) { 0.0 } else { 1.0 } };
-    let (mut s, mut out) = (crate::intro::Sound::new(), speakers(None)); const LAST: usize = 24; let mut left = LAST;
+    let (mut s, mut out) = (crate::intro::Sound::new(), speakers(None, 60)); const LAST: usize = 24; let mut left = LAST;
     let mut pipe = out.as_mut().and_then(|o| o.stdin.take());
     // SAFETY: our own pipe, short as the one of the songs.
     if let Some(p) = &pipe { unsafe { libc::fcntl(p.as_raw_fd(), libc::F_SETPIPE_SZ, 8192); } }
@@ -245,7 +258,7 @@ pub fn intro(zero: &Mutex<std::time::Instant>, tap: &crate::spectrum::Tap, stop:
 }
 pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
     { let (s, l) = (sh.clone(), songs.clone()); std::thread::spawn(move || measure(s, l)); }
-    let Some(mut out) = speakers(sink) else { sh.dead.store(true, Relaxed); return };
+    let Some(mut out) = speakers(sink.clone(), 60) else { sh.dead.store(true, Relaxed); return };
     let mut pipe = out.stdin.take().unwrap();
     // SAFETY: our own pipe. A short one, so keys and head turns are heard at once.
     unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETPIPE_SZ, 8192); }
@@ -259,6 +272,8 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
     let (mut opener, mut waits, mut warm, mut hold, mut turned, mut key) = (Opener::default(), false, false, None::<std::time::Instant>, None::<std::time::Instant>, None::<std::time::Instant>);
     // `edge`: the sound as a whole; `rise`: a song that a key asked for; `eye`: what the picture sees, always quick; `heard`: not muted
     let (mut edge, mut rise, mut eye, mut heard) = (Edge { at: 0.0 }, Edge { at: 1.0 }, Edge { at: 0.0 }, Edge { at: 1.0 });
+    let mut tries = 0;
+    let (mut flick, mut throw) = (Flick::default(), None::<Throw>);
     // the song a key ended plays on until it has faded; `slow`: what the timer and the closing leave; `paused`: this edge is a pause
     let (mut tail, mut slow, mut paused, mut follow) = (None::<(Child, Resample, Edge)>, 1f32, true, false);
     let (mut still, mut tests, mut ended, mut blind) = (0, 0u32, false, false);
@@ -269,6 +284,8 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
     // the endless music, the pulse in it, the weather, and which of it plays
     let (mut band, mut pulse, mut sky, mut made, mut since, mut quiet, mut drums) = (None::<mind::Composer>, mind::Pulse::new(), mind::Weather::new(seed()), 0u32, 0f64, 0f64, [0f32; 2]);
     let mut limit = mind::Limit::new();
+    // the turntable: its song, the hand, and the quicker way to the speakers that it needs, which takes a moment to open
+    let (mut deck, mut hand, mut quick_way, mut opening) = (None::<Deck>, None::<Hand>, false, None::<(Child, std::time::Instant)>);
     // the song that plays stops here, softly if it can be heard
     macro_rules! leave { () => { if let Some(c) = dec.take() { if edge.at > 0.0 && !waits && made == 0 { if let Some((c, ..)) = tail.replace((c, std::mem::take(&mut res), rise)) { end(Some(c)); } } else { end(Some(c)); } } } }
     while !sh.stop.load(Relaxed) {
@@ -276,6 +293,18 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
         let skip = sh.skip.swap(0, Relaxed);
         let mut n = sh.song.load(Relaxed) as i32;
         if skip != 0 { *sh.guest.lock().unwrap() = None; n = { let mut o = sh.order.lock().unwrap(); sh.around(&mut o, n, skip); step(&o, n, skip, songs.len() as i32) }; sh.song.store(n as u32, Relaxed); secs = 0.0; new_song(&sh); leave!(); other = true; }
+        // what is over stays in the hands of the user: again, the next one, or the end
+        macro_rules! over { () => {{ (ended, follow) = (true, true); end(dec.take()); if secs == 0.0 { std::thread::sleep(Duration::from_millis(200)); } 
+                // broken songs are passed over; when all of them are, it ends in a pause instead of going round forever
+                mute_songs = if secs == 0.0 { mute_songs + 1 } else { 0 }; if mute_songs >= sh.order.lock().unwrap().len().max(1) { mute_songs = 0; sh.playing.store(false, Relaxed); eprintln!("play: nothing here can be played"); }
+                match sh.follow(n, songs.len() as i32) {
+                    // again from its start; a key that was pressed just now counts more
+                    Some(m) if m == n && secs > 0.0 => if sh.skip.load(Relaxed) == 0 { let g = sh.guest.lock().unwrap().is_some(); let _ = sh.pick.compare_exchange(0, if g { GUEST } else { n as u32 + 1 }, Relaxed, Relaxed); },
+                    // it stops here, or the fade of a pause would let the first one be heard
+                    None => if sh.skip.load(Relaxed) == 0 { edge.at = 0.0; sh.playing.store(false, Relaxed); let _ = sh.pick.compare_exchange(0, sh.round(n) + 1, Relaxed, Relaxed); eprintln!("play: that was the last song"); },
+                    _ => { sh.skip.fetch_add(1, Relaxed); }
+                }
+        }} }
         let pick = sh.pick.swap(0, Relaxed) as usize;
         if pick == GUEST as usize { secs = 0.0; new_song(&sh); leave!(); other = true; }
         if (1..=songs.len()).contains(&pick) { *sh.guest.lock().unwrap() = None; n = pick as i32 - 1; sh.song.store(n as u32, Relaxed); secs = 0.0; new_song(&sh); leave!(); other = true; }
@@ -290,10 +319,12 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
             let long = sh.length.load(Relaxed);
             let to = seek(secs, jump, long);
             let late = blind && long > 0;
-            if jump != 0 || late && to < secs { blind = long == 0; secs = to; sh.at.store((secs * 1000.0) as u32, Relaxed); leave!(); other = true; }
+            if jump != 0 || late && to < secs { blind = long == 0; secs = to; sh.at.store((secs * 1000.0) as u32, Relaxed); match deck.as_mut().filter(|d| d.on && !d.out && !other && d.has(secs)) { Some(d) => d.place(secs), None => { leave!(); other = true; } } }
             if late { blind = false; }
         }
         sh.spot.store((secs * 1000.0) as u32, Relaxed);
+        // another song: the record goes
+        if other && let Some(d) = &mut deck { d.out = true; }
         // a song that follows by itself comes without a gap and without an edge
         if other && std::mem::take(&mut follow) { (waits, hold, turned, rise) = (true, None, None, Edge { at: 1.0 }); }
         else if other {
@@ -317,10 +348,41 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
             // nothing of the last one goes on in this one
             (pulse, sky, limit, drums) = (mind::Pulse::new(), mind::Weather::new(seed()), mind::Limit::new(), mind::drum_gain(&sh.mind.levels(made)));
         }
+        let dj = sh.dj.load(Relaxed);
+        if dj != quick_way {
+            if opening.is_none() { opening = speakers(sink.clone(), if dj { 30 } else { 60 }).map(|c| (c, std::time::Instant::now())); hand = if dj { Hand::new() } else { None }; if opening.is_none() { quick_way = dj; } }
+            // the old way still holds a twelfth of a second: it plays that out, then the new one goes on
+            if opening.as_ref().is_some_and(|o| o.1.elapsed().as_millis() > 500) && let Some((mut c, _)) = opening.take() {
+                // SAFETY: our own pipe.
+                let p = c.stdin.take().unwrap(); unsafe { libc::fcntl(p.as_raw_fd(), libc::F_SETPIPE_SZ, if dj { 4096 } else { 8192 }); }
+                drop(std::mem::replace(&mut pipe, p)); let mut old = std::mem::replace(&mut out, c); std::thread::sleep(Duration::from_millis(if dj { 60 } else { 20 })); std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(600)); let _ = old.kill(); let _ = old.wait(); }); quick_way = dj;
+            }
+        } else if let Some((mut c, _)) = opening.take() { drop(c.stdin.take()); end(Some(c)); }
         let play = if testing { gen_.kind == test } else { test == 0 && made == want && sh.playing.load(Relaxed) };
+        // the song goes on the record while it still plays the usual way, once nobody skips any more
+        let (w, mut held) = hand.as_mut().map_or((0.0, false), |h| h.read()); if sh.deaf.load(Relaxed) { held = false; }
+        let here = dj && made == 0 && want == 0 && !testing && test == 0; let on = deck.as_ref().is_some_and(|d| d.on && !d.out);
+        // while it is thrown the hand may come back: that is no turn
+        if throw.is_none() { throw = flick.see(w, held && here && on); } let thrown = throw.and_then(|t| t.speed()).filter(|_| here && on && deck.as_ref().is_some_and(|d| d.plate.at > 1.0)); if thrown.is_none() { throw = None; } else { held = true; }
+        let long = sh.length.load(Relaxed);
+        if !here { if let Some(d) = &mut deck { if d.on { d.out = true; } else { deck = None; } } }
+        else if settled && turned.is_none_or(|t| t.elapsed().as_millis() > 400) {
+            let st = sh.set.rates().1; let path = sh.path(&songs);
+            if deck.as_ref().is_none_or(|d| !d.out && (d.path != path || d.stretch != st || d.ends() == Some(true) || !d.on && d.gone(secs))) && failed != path {
+                if deck.as_ref().is_some_and(|d| d.on) { deck.as_mut().unwrap().out = true; } else { deck = Some(Deck::new(&path, secs, long, st, |from| cold(&path, from, st))); }
+            }
+            if let Some(d) = deck.as_mut().filter(|d| !d.on && !d.out && d.path == path && d.has(secs)) {
+                d.on = true; d.place(secs); if let Some(c) = dec.take() { if edge.at > 0.0 && !waits { if let Some((c, ..)) = tail.replace((c, std::mem::take(&mut res), Edge { at: 1.0 })) { end(Some(c)); } d.plate.v = sh.set.rates().0; } else { end(Some(c)); } }
+                (waits, blind) = (false, false); if let Some(t) = next.take() { end(Some(t.2)); } sh.loading.store(false, Relaxed);
+            }
+        }
+        let turns = deck.as_ref().is_some_and(|d| d.on);
+        sh.ready.store(turns, Relaxed); sh.held.store(turns && held, Relaxed); sh.speed.store(if let Some(d) = deck.as_ref().filter(|d| d.on) { d.plate.v } else if play { 1.0 } else { 0.0 }.to_bits(), Relaxed);
+        // stopped, the record still runs out, and a hand can move it
+        let go = play || turns && here && (held || deck.as_ref().is_some_and(|d| d.plate.v.abs() > 0.03));
         // the song on the screen is open before anyone presses play, once the user has stopped jumping in it
         if jump != 0 { moved = std::time::Instant::now(); }
-        if dec.is_none() && settled && !play && !testing && made == 0 && want == 0 && !sh.late.load(Relaxed) && failed != sh.path(&songs) && (secs == 0.0 || moved.elapsed().as_millis() > 300) {
+        if dec.is_none() && !turns && settled && !play && !testing && made == 0 && want == 0 && !sh.late.load(Relaxed) && failed != sh.path(&songs) && (secs == 0.0 || moved.elapsed().as_millis() > 300) {
             stretch = sh.set.rates().1; let path = sh.path(&songs);
             (dec, warm) = opener.open(&path, secs as f32, stretch); (res, waits) = (Resample::default(), true);
             if dec.is_none() { failed = path; }
@@ -331,9 +393,17 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
         if play && !played { asked = Some(std::time::Instant::now()); }
         played = play; if !play { key = None; }
         // paused, and the echo has died away: nothing to compute
-        still = if play || edge.at > 0.0 { 0 } else { still + 1 };
+        still = if go || edge.at > 0.0 { 0 } else { still + 1 };
         if still > 150 { std::thread::sleep(Duration::from_millis(40)); continue; }
         let mut x = [[0f32; 2]; B];
+        // the song a key ended, or that the record took over, fades under the new sound
+        macro_rules! old_song { ($rate:expr) => {
+            if let Some((c, r, e)) = &mut tail {
+                let mut old = [[0f32; 2]; B]; r.fill(&mut old, $rate, c.stdout.as_mut().unwrap());
+                for (v, o) in x.iter_mut().zip(old) { let k = e.step(false, TURN.0); for c in 0..2 { v[c] += o[c] * k; } }
+                if e.at == 0.0 { end(tail.take().map(|t| t.0)); }
+            }
+        } }
         if testing {
             x = gen_.fill(sh.tone.load(Relaxed));
             sh.hz.store(gen_.heard_hz(sh.tone.load(Relaxed)) as u32, Relaxed);
@@ -344,7 +414,12 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
             x = c.fill(); for v in &mut x { *v = v.map(|e| e * 1.4); }
             sh.loading.store(false, Relaxed);
             since += B as f64 / 48000.0; sh.at.store((since * 1000.0) as u32, Relaxed);
-        } else if play || edge.at > 0.0 {
+        } else if turns && let Some(d) = &mut deck {
+            let rate = sh.set.rates().0; let (to, soft) = thrown.map_or(crate::dj::speed(w, held, sh.playing.load(Relaxed)), |v| (v, 0.03)); d.fill(to * rate, soft, &mut x);
+            old_song!(rate);
+            if d.out { deck = None; (waits, rise) = (true, Edge { at: 0.0 }); }
+            else { secs = d.secs(); sh.at.store((secs * 1000.0) as u32, Relaxed); sh.loading.store(false, Relaxed); if !held && sh.playing.load(Relaxed) && d.ends() == Some(false) { deck = None; over!(); } }
+        } else if go || edge.at > 0.0 {
             let (rate, st) = sh.set.rates();
             // a new stretch needs ffmpeg to start again from here
             if st != stretch { stretch = st; leave!(); (waits, rise) = (true, Edge { at: 0.0 }); }
@@ -373,27 +448,18 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
                     end(dec.replace(c)); (warm, ended, secs) = (w, true, 0.0); res.join(); sh.song.store(m as u32, Relaxed); new_song(&sh);
                 }
             }
+            // the network is late: silence until there is more, and the keys still work
+            let far = net(&sh.path(&songs)); if far && !waits && dec.as_ref().is_some_and(|d| has(d) == Has::Nothing) { (waits, rise) = (true, Edge { at: 0.0 }); sh.loading.store(true, Relaxed); }
             if !waits && let Some(d) = &mut dec {
                 over = !res.fill(&mut x, rate, d.stdout.as_mut().unwrap());
                 if rise.at < 1.0 { for v in &mut x { let k = rise.step(true, TURN.1); *v = v.map(|e| e * k); } }
                 if let Some(k) = key.take() { eprintln!("load: {} ms from the last key, {}", k.elapsed().as_millis(), if warm { "warm" } else { "cold" }); }
             }
-            if let Some((c, r, e)) = &mut tail {
-                let mut old = [[0f32; 2]; B]; r.fill(&mut old, rate, c.stdout.as_mut().unwrap());
-                for (v, o) in x.iter_mut().zip(old) { let k = e.step(false, TURN.0); for c in 0..2 { v[c] += o[c] * k; } }
-                if e.at == 0.0 { end(tail.take().map(|t| t.0)); }
-            }
+            // it broke off in the middle: again from here, a few times
+            if secs == 0.0 { tries = 0; } if over && far && tries < 4 && secs + 5.0 < sh.length.load(Relaxed) as f64 { tries += 1; end(dec.take()); (over, waits, rise) = (false, true, Edge { at: 0.0 }); eprintln!("play: the link broke off at {secs:.0} s"); }
+            old_song!(rate);
             if over {
-                (ended, follow) = (true, true); end(dec.take()); if secs == 0.0 { std::thread::sleep(Duration::from_millis(200)); }
-                // broken songs are passed over; when all of them are, it ends in a pause instead of going round forever
-                mute_songs = if secs == 0.0 { mute_songs + 1 } else { 0 }; if mute_songs >= sh.order.lock().unwrap().len().max(1) { mute_songs = 0; sh.playing.store(false, Relaxed); eprintln!("play: nothing here can be played"); }
-                match sh.follow(n, songs.len() as i32) {
-                    // again from its start; a key that was pressed just now counts more
-                    Some(m) if m == n && secs > 0.0 => if sh.skip.load(Relaxed) == 0 { let g = sh.guest.lock().unwrap().is_some(); let _ = sh.pick.compare_exchange(0, if g { GUEST } else { n as u32 + 1 }, Relaxed, Relaxed); },
-                    // it stops here, or the fade of a pause would let the first one be heard
-                    None => if sh.skip.load(Relaxed) == 0 { edge.at = 0.0; sh.playing.store(false, Relaxed); let _ = sh.pick.compare_exchange(0, sh.round(n) + 1, Relaxed, Relaxed); eprintln!("play: that was the last song"); },
-                    _ => { sh.skip.fetch_add(1, Relaxed); }
-                } }
+                over!(); }
             if waits || over && secs == 0.0 { } else {
             secs += B as f64 / 48000.0 * (rate * stretch) as f64;
             sh.at.store((secs * 1000.0) as u32, Relaxed);
@@ -411,7 +477,7 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
         if !testing { before.run(&mut x, &sh.set); }
         (room.amount, room.echo, room.even_out) = (sh.set.get(Id::Amount) as f32 / 100.0, sh.set.get(Id::Echo) as f32 / 100.0, sh.set.get(Id::Match) == 1);
         let mut y = if testing && !around { x } else { room.run(&x, yaw.map(|y| y % YAWS + YAWS * if around { 0 } else { sh.size.load(Relaxed) as usize % SIZES })) };
-        if !testing && (play || edge.at > 0.0) {
+        if !testing && (go || edge.at > 0.0) {
             // only for the endless music: a song stays as it is, whatever the sliders say
             if let Some(c) = &band {
                 // the sliders of what is heard now, also while it fades out for the next one
@@ -439,10 +505,10 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
         if edge.at == 0.0 { slow = to; }
         // a pause takes its time, anything else a key asks for is quick
         if !play { paused = !testing && test == 0 && made == want && !sh.playing.load(Relaxed); }
-        let secs = if paused { PAUSE } else { TURN }; let secs = if play { secs.1 } else { secs.0 }; let mute = sh.mute.load(Relaxed);
+        let secs = if paused { PAUSE } else { TURN }; let secs = if go { secs.1 } else { secs.0 }; let mute = sh.mute.load(Relaxed);
         let (mut o, mut top) = (Vec::with_capacity(B * 8), 0f32);
         for (i, v) in y.iter_mut().enumerate() {
-            let l = slow + (to - slow) * i as f32 / B as f32; let k = edge.step(play, secs) * heard.step(!mute, if mute { TURN.0 } else { TURN.1 }) * l; let see = eye.step(play, TURN.0) * l;
+            let l = slow + (to - slow) * i as f32 / B as f32; let k = edge.step(go, secs) * heard.step(!mute, if mute { TURN.0 } else { TURN.1 }) * l; let see = eye.step(go, TURN.0) * l;
             *v = v.map(|e| { let e = level(e); let s = e * k; top = top.max(s.abs()); o.extend(s.to_le_bytes()); e * see });
         }
         slow = to;
@@ -452,7 +518,7 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
         if top > 0.001 && let Some(t) = asked.take() { eprintln!("play: first sound made after {} ms", t.elapsed().as_millis()); }
         if pipe.write_all(&o).is_err() { sh.dead.store(true, Relaxed); break; }
     }
-    end(dec); end(tail.map(|t| t.0)); end(next.map(|n| n.2)); end(opener.spare.map(|s| s.0)); drop(pipe); end(Some(out));
+    end(dec); end(opening.map(|o| o.0)); end(tail.map(|t| t.0)); end(next.map(|n| n.2)); end(opener.spare.map(|s| s.0)); drop(pipe); end(Some(out));
 }
 
 #[cfg(test)]

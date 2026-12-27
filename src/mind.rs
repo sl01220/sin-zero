@@ -265,7 +265,7 @@ const NATURE: [&str; 2] = ["GOOD: nature sounds lowered stress", "in a review of
 const NOISE: [&str; 2] = ["MIXED: helps focus a bit with ADHD,", "hurts it a bit without"];
 pub const NAMES: [(&str, [&str; 2]); SOUNDS] = [("Rain", NATURE), ("Thunder", ["For the mood. A roll now and then,", "never a sudden bang"]), ("Sea", NATURE), ("Stream", NATURE), ("Wind", ["For the mood. Not tested by itself", "as far as we found"]), ("White noise", NOISE), ("Pink noise", NOISE), ("Brown noise", ["UNKNOWN: popular online, but the", "2024 review found no studies"])];
 /// Minutes until it fades out; 0: never.
-pub const TIMES: [u32; 7] = [0, 10, 20, 30, 45, 60, 90];
+pub const TIMES: [u32; 6] = [0, 15, 30, 45, 60, 90];
 /// The rows of the page: the programs, the drums, the hi-hat, the kit, the sounds, the pulse, the timer.
 pub const ROWS: usize = PROGRAMS.len() + 3 + SOUNDS + 2;
 const DRUMS: usize = PROGRAMS.len();

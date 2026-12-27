@@ -23,6 +23,21 @@ pub fn typed(code: u16) -> Option<char> { letter(code).or_else(|| if matches!(co
 /// F, Z, X and C have no code at all in the Sym table: only their place on the board arrives (row * 16 + column).
 fn bare(place: i32) -> Option<u16> { match place { 35 => Some(33), 50 => Some(44), 51 => Some(45), 52 => Some(46), _ => None } }
 
+/// Backspace held down in a text. The keyboard of the CPZ repeats nothing by itself, so this does.
+#[derive(Default)]
+pub struct Rub { next: Option<f64>, n: u32 }
+impl Rub {
+    /// What was pressed at `t` ms. Any other key, or letting go, ends it. A repeat of the kernel's own is taken out: one is enough.
+    pub fn see(&mut self, keys: &mut Vec<(u16, i32)>, t: f64) {
+        keys.retain(|k| *k != (14, 2)); for k in keys.iter() { if *k == (14, 1) { *self = Rub { next: Some(t + 400.0), n: 0 }; } else if k.1 == 1 || k.0 == 14 { self.next = None; } }
+    }
+    /// How long until the next letter goes, in ms.
+    pub fn left(&self, t: f64) -> Option<i32> { self.next.map(|n| (n - t).max(0.0).ceil() as i32) }
+    /// A letter goes now: slowly at first, then faster.
+    pub fn due(&mut self, t: f64) -> bool { if self.next.is_none_or(|n| t < n) { return false; } self.n += 1; self.next = Some(t + if self.n < 8 { 70.0 } else { 35.0 }); true }
+    pub fn stop(&mut self) { self.next = None; }
+}
+
 #[derive(Default)]
 pub struct Board { down: HashMap<i32, f64>, place: Option<i32>, key: bool, /** The same keys with the kernel's time in ms and their place. */ pub seen: Vec<(u16, i32, f64, i32)> }
 /// Two events of a place without a code that lie further apart than this are two presses, not down and up. So a lost event
@@ -59,6 +74,13 @@ mod tests {
     fn ev(ty: u16, code: u16, val: i32) -> Vec<u8> { let mut b = vec![0u8; 16]; b.extend(ty.to_ne_bytes()); b.extend(code.to_ne_bytes()); b.extend(val.to_ne_bytes()); b }
     #[test]
     fn typing_works_with_fn_locked() { assert_eq!([30, 57, 11, 59, 68, 104, 110, 107, 109].map(typed), ['a', ' ', '0', '1', '0', 'l', 'b', 'n', 'm'].map(Some)); assert_eq!([26, 14, 28, 103, 113].map(typed), [None; 5]); }
+    #[test]
+    fn backspace_repeats_while_it_is_held() {
+        let mut r = Rub::default(); let mut k = vec![(30, 1), (14, 1), (14, 2)]; r.see(&mut k, 0.0); assert_eq!(k, [(30, 1), (14, 1)]); assert_eq!((r.left(100.0), r.due(399.0)), (Some(300), false));
+        let gone = (0..2000).filter(|t| r.due(*t as f64)).count(); assert!((30..45).contains(&gone), "{gone}");
+        r.see(&mut vec![(30, 0)], 2000.0); assert!(r.left(2000.0).is_some()); r.see(&mut vec![(14, 0)], 2000.0); assert!(r.left(2000.0).is_none() && !r.due(9000.0));
+        r.see(&mut vec![(14, 1)], 0.0); r.see(&mut vec![(31, 1)], 100.0); assert!(!r.due(900.0));
+    }
     #[test]
     fn every_table_gives_the_same_keys() {
         // the tables of the device, in the same order: digits, then the letter rows

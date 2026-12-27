@@ -12,6 +12,8 @@ A music player for the M5Stack CardputerZero, with 3D sound for headphones and e
 - **Plays:** MP3, M4A, AAC, FLAC, ALAC, WAV, AIFF, OGG, OPUS, WMA, APE, WavPack, TTA, Musepack, DSD (DSF, DFF), AC3, M4B, MKA, WebM, and MP4 without a picture.
 - **Remembers:** the last song waits at the place where you left it. Q or Space goes on.
 - **3D sound:** songs sound as if speakers stood around you in a room, or as if the music walked around you. For headphones.
+- **DJ:** press P and turn the CardputerZero like a record. The song scratches and rewinds with it. It needs the motion sensor, so not on the Lite.
+- **Ready-made sounds:** N goes through slowed, nightcore, 8D, concert, bass, voice, old tape and late night.
 - **ENDLESS:** focus, lo-fi, calm and sleep music that is made while it plays, with rain, sea, noise and drums to mix in. The page says what research does and doesn't show about each one.
 - **EQ and more:** bass, warmth, speed, pitch, stereo width, loudness, and sound tests from 20 Hz to 20 kHz.
 - **Battery saver:** with the screen off and no plug, unused Wi-Fi and Bluetooth rest until the screen comes back.
@@ -30,6 +32,12 @@ Press B while a song plays: ring, disc or lines.
 |---|---|---|
 | ![Ring](docs/ring.png) | ![Disc](docs/disc.png) | ![Lines](docs/lines.png) |
 
+## DJ
+
+Press P, then turn the device.
+
+![The record while it is turned back](docs/dj.png)
+
 ## Screens
 
 | Menu | Song folders | Songs |
@@ -41,6 +49,8 @@ Press B while a song plays: ring, disc or lines.
 | ![Tone](docs/tone.png) | ![Sound tests](docs/tests.png) | ![Hearing range](docs/hearing.png) |
 | **Settings** | **All keys** | **Song number** |
 | ![Settings](docs/settings.png) | ![All keys](docs/help.png) | ![A song number being typed](docs/number.png) |
+| **Credits** | | |
+| ![Credits](docs/credits.png) | | |
 
 ## Keys
 
@@ -53,6 +63,9 @@ Press B while a song plays: ring, disc or lines.
 | 0 to 9 | type the number of a song in its folder, Enter goes there at once |
 | R | repeat: all songs of the folder, this song, off |
 | J | shuffle on, off |
+| P | DJ: turn the device like a record; a hard flick to the left rewinds |
+| N | sound presets: slowed, nightcore, 8D, concert, bass, voice, old tape, late night, off |
+| G | sleep timer: 15, 30, 60 minutes, off |
 | Tab | menu |
 | L, G | songs, search in the songs |
 | M | ENDLESS |

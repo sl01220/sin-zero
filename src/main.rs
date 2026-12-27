@@ -1,6 +1,6 @@
 //! Sin Zero: a music player with 3D sound for headphones.
 #![allow(dead_code)]
-mod dsp; mod find; mod fx; mod gfx; mod intro; mod keylog; mod keys; mod last; mod mind; mod mixer; mod moves; mod nav; mod player; mod radio; mod rank; mod screen; mod start;
+mod dj; mod dsp; mod find; mod fx; mod gfx; mod intro; mod keylog; mod keys; mod last; mod mind; mod mixer; mod moves; mod nav; mod player; mod radio; mod rank; mod screen; mod start;
 mod status; mod tone; mod ui;
 #[path = "../spectrum/src/spectrum.rs"] mod spectrum;
 #[path = "../spectrum/src/looks.rs"] mod looks;
@@ -249,6 +249,10 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
     let mut last = |n: usize| was.next().and_then(|v| v.parse::<usize>().ok()).filter(|v| *v < n).unwrap_or(0);
     let (tab, test) = (last(ui::TABS.len()), last(tone::TESTS.len()));
     sh.repeat.store(last(3) as u32, Relaxed); sh.shuffle.store(last(2) == 1, Relaxed);
+    if sh.shuffle.load(Relaxed) { sh.repeat.store(0, Relaxed); }
+    let mut whole = fx::Presets::new(&sh.set, sh.mode.load(Relaxed), sh.size.load(Relaxed), &std::fs::read_to_string(keep.join("preset")).unwrap_or_default());
+    // what N and Y just did, in the place of the title for a moment
+    let mut told_of: Option<(String, String, Instant)> = None;
     let mut light = Light::find();
     let bright = light.percent();
     sh.set.put(fx::Id::Bright as usize, bright.unwrap_or(75));
@@ -382,6 +386,13 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
     let mut sun = None::<(ui::Sign, Instant)>;
     // pictures of the way out and the longest gap, to see whether it runs smoothly
     let mut end = (0u32, 0f32);
+    let can_dj = dj::can();
+    // how far the record has come in
+    let mut vinyl = 0f32;
+    let mut rub = keys::Rub::default();
+    // since when nothing happens: paused, and no key
+    let mut calm = Instant::now();
+    let (mut eyed, mut ring) = (nav.look, Canvas::new());
     let mut log = keylog::Log::new();
     // the name stood still while the songs were put in order: it goes on from there
     if at_once { zero = Instant::now() - std::time::Duration::from_secs_f32(start::INTRO); }
@@ -406,6 +417,8 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
         // a test starts once it is known where it will be heard
         if let Some(s) = mixer.port() { sh.speaker.store(s, Relaxed); if let Some(i) = asked.take().filter(|_| nav.page == Page::Tests) { sh.stage.store(0, Relaxed); sh.test.store(i as u32 + 1, Relaxed); } }
         let dt = drawn.elapsed().as_secs_f32(); drawn = Instant::now();
+        // paused for a while the picture stands still: moving it for nobody costs as much as drawing a song
+        let rests = !sh.playing.load(Relaxed) && vinyl == 0.0 && calm.elapsed().as_secs() >= 10 && forms.idle(&spec); let dt = if rests { 0.0 } else { dt };
         let t = std::mem::replace(&mut ticked, drawn); if open.is_none() { nav.tick((drawn - t).as_secs_f32(), &sh.set, sh.test.load(Relaxed) != 0); }
         if !light.can() { nav.dark = false; }
         if nav.dark { waking = None; }
@@ -416,7 +429,11 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
             if start::Fall::over(t) { sc.wait(0); falling = None; if !light.off() { nav.dark = false; } }
         }
         let dark = nav.dark;
-        radios.tick(light.dark() && !typing && sh.set.get(fx::Id::Saver) == 1, status::power);
+        // in a pocket or on another page a turn is no scratch
+        sh.deaf.store(dark || nav.page != Page::Player || typing || open.is_some(), Relaxed);
+        let far = sh.playing.load(Relaxed) && sh.guest.lock().unwrap().as_ref().is_some_and(|g| player::net(&g.0));
+        radios.tick(light.dark() && !typing && !far && sh.set.get(fx::Id::Saver) == 1, status::power);
+        // the song that plays from a link is on the disk now: a jump and the next start need no network
         let ink = nav.ink(&sh.set);
         let playing = sh.playing.load(Relaxed);
         // the song and its place: a second after a change or a jump, and every 15 s while it plays
@@ -434,7 +451,11 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
         let run = if clock.charging && clock.battery.is_some_and(|b| b.0 < 100) && run <= ui::RUN { run } else { 0 };
         // the folder of the song that plays, for its sign in the menu
         let shelf = || (sh.mind.on().is_none() && sh.guest.lock().unwrap().is_none()).then(|| shelves.of(sh.song.load(Relaxed) as usize));
-        let facts = |kick: bool, tip: bool, grow: f32, nav: &nav::Nav| ui::View { hint: nav.hint(), grow, time: clock.clock, power: clock.battery, run, ..view(&sh, &songs, &folders, |n| known.lock().unwrap().get(key(n)).map_or_else(Default::default, |i| (i.title.clone(), i.artist.clone(), i.secs)), vol, mute, kick, tip, nav.look) };
+        told_of = told_of.filter(|t| t.2.elapsed().as_millis() < 1800);
+        // the look that stands there: the record comes out of the ring, so the others turn into that first
+        let spins = sh.dj.load(Relaxed) && sh.mind.on().is_none(); let eye = if spins || vinyl > 0.0 { looks::Look::Ring } else { nav.look };
+        if eye != eyed && turn.is_none() { if nav.page == Page::Player && !dark && glide.is_none() && open.is_none() && close.is_none() { turn = Some((eyed, 0.0)); } eyed = eye; }
+        let facts = |kick: bool, tip: bool, grow: f32, nav: &nav::Nav| { let mut v = ui::View { preset: whole.at > 0, record: false, dj: can_dj.then(|| sh.dj.load(Relaxed)), hint: nav.hint(), grow, time: clock.clock, power: clock.battery, run, ..view(&sh, &songs, &folders, |n| known.lock().unwrap().get(key(n)).map_or_else(Default::default, |i| (i.title.clone(), i.artist.clone(), i.secs)), vol, mute, kick, tip, eyed) }; if let Some((t, a, _)) = &told_of { (v.title, v.artist, v.hint) = (t.clone(), a.clone(), false); } v };
         // every page but the player
         let paint = |cv: &mut Canvas| {
             match nav.page {
@@ -445,6 +466,7 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
                 Page::Tests => { let t = sh.test.load(Relaxed) != 0; let stage = if nav.test == 0 && t { sh.stage.load(Relaxed) } else { 0 }; ui::tests(cv, ink, &ui::Testing { pick: nav.test, on: t && stage != 2, hz: sh.hz.load(Relaxed), stage, low: sh.low.load(Relaxed), high: sh.high.load(Relaxed), speaker: sh.speaker.load(Relaxed), loud: !mute && vol > 0 }); }
                 Page::Endless => ui::mind(cv, ink, &sh.mind, nav.row, &nav.slide, playing),
                 Page::Help => ui::help(cv, ink),
+                Page::Credits => ui::credits(cv, ink, nav.coin),
             }
         };
         let player = nav.page == Page::Player && !typing;
@@ -452,7 +474,7 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
         let hub = nav.page == Page::Menu && !typing;
         let mut pace = None;
         if let Some(mut s) = open.take() {
-            let (t, load) = (zero.elapsed().as_secs_f32(), start::Load { ready_at: Some(ready_at), progress: Some(1.0), look: look_of(nav.look) });
+            let (t, load) = (zero.elapsed().as_secs_f32(), start::Load { ready_at: Some(ready_at), progress: Some(1.0), look: look_of(eyed) });
             let (on, over) = (s.shows_player(t, &load), s.over(t, &load));
             if on || over {
                 // the bars and letters come in from the first picture with the player on, and stand when the spectrum has risen
@@ -468,7 +490,7 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
             } else {
                 if on { ui::player(&mut cv, &v); }
                 s.draw(t, &load, &mut cv.px);
-                if on && nav.look == looks::Look::Lines { ui::player(&mut top, &v); cv.over(&top); }
+                if on && eyed == looks::Look::Lines { ui::player(&mut top, &v); cv.over(&top); }
                 pace = Some(s.pace(t, &load)); open = Some(s);
             }
             sc.show(&cv); film.push(t);
@@ -493,42 +515,55 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
                 quit = c.over(t);
                 if c.sure(t) { end = (end.0 + 1, end.1.max(if end.0 > 0 { dt } else { 0.0 })); }
             } else if let Some(t) = glide.filter(|_| player || hub) {
+                vinyl = 0.0;
                 let t = (t + dt.min(0.05) / 0.24).min(1.0); glide = (t < 1.0).then_some(t); (turn, shown) = (None, None);
                 let u = 1.0 - (1.0 - t).powi(3); let s = if hub { u } else { 1.0 - u };
-                let ring = nav.look == looks::Look::Ring; forms.update(&spec, dt);
+                let ring = eyed == looks::Look::Ring; forms.update(&spec, dt);
                 if s < 0.5 {
                     // the player opens from the middle, or closes to it
                     let g = 1.0 - 2.0 * s; ui::player(&mut cv, &facts(spec.kick > 0.5, nav.tip(), g, &nav));
-                    if !ring { forms.draw(&mut top.px, nav.look, &spec); let w = (160.0 * (1.3 * g).min(1.0)) as usize; for r in top.px.chunks_exact_mut(W as usize) { r[w..W as usize - w].fill(BLACK); } cv.over(&top); }
+                    if !ring { forms.draw(&mut top.px, eyed, &spec); let w = (160.0 * (1.3 * g).min(1.0)) as usize; for r in top.px.chunks_exact_mut(W as usize) { r[w..W as usize - w].fill(BLACK); } cv.over(&top); }
                 } else { menu(&mut cv, ink, &nav, clock, run, 2.0 * s - 1.0, &shelves, shelf()); }
                 // the other looks have no ring to roll away: it comes in from outside
                 let ((x, y), size) = ui::HUB; let from = if ring { (159.5, 77.5, 1.0) } else { (-125.0, y, size) }; let mix = |a: f32, b: f32| a + (b - a) * s;
                 forms.ring_at(&mut cv.px, (mix(from.0, x), mix(from.1, y)), mix(from.2, size));
             } else if let Some((was, t)) = turn.filter(|_| player) {
                 // the old look turns into the ring, and the ring into the new one
-                let (t, long) = (t + dt.min(0.05), if was != looks::Look::Ring && nav.look != looks::Look::Ring { 0.26 } else { 0.2 }); let k = t / long;
+                let (t, long) = (t + dt.min(0.05), if was != looks::Look::Ring && eyed != looks::Look::Ring { 0.26 } else { 0.2 }); let k = t / long;
                 turn = (t < long + 0.12).then_some((was, t)); shown = None;
                 let v = facts(false, nav.tip(), (0.5 + 0.5 * k).min(1.0), &nav);
                 if k >= 1.0 { stand(&mut cv, &mut top, &mut forms, &low(&spec, ((t - long) / 0.12).min(1.0)), dt, &v); }
                 else {
-                    let (l, u) = if was == looks::Look::Ring { (nav.look, k) } else if nav.look == looks::Look::Ring { (was, 1.0 - k) } else if k < 0.5 { (was, 1.0 - 2.0 * k) } else { (nav.look, 2.0 * k - 1.0) };
+                    let (l, u) = if was == looks::Look::Ring { (eyed, k) } else if eyed == looks::Look::Ring { (was, 1.0 - k) } else if k < 0.5 { (was, 1.0 - 2.0 * k) } else { (eyed, 2.0 * k - 1.0) };
                     top.px.fill(BLACK); morph.draw(1.69 + 0.288 * u, &start::Load { ready_at: Some(1.57), progress: None, look: look_of(l) }, &mut top.px);
                     // twice, so that its past is quiet too
                     forms.update(&low(&spec, 0.0), 2.0 * dt); ui::player(&mut cv, &v); cv.over(&top);
                 }
             } else {
-                if player {
+                if player { vinyl = (vinyl + dt.min(0.05) / if spins { 0.36 } else { -0.3 }).clamp(0.0, 1.0); }
+                if player && vinyl > 0.0 {
+                    let v = ui::View { record: vinyl >= 1.0, look: looks::Look::Ring, ..facts(spec.kick > 0.5, nav.tip(), 1.0, &nav) }; let at = sh.at.load(Relaxed); let u = vinyl * vinyl * (3.0 - 2.0 * vinyl);
+                    let s = ui::Spin { angle: (at as f64 * 0.2 % 360.0) as f32, v: f32::from_bits(sh.speed.load(Relaxed)), held: sh.held.load(Relaxed), ready: sh.ready.load(Relaxed) || !spins, playing, secs: at / 1000, length: v.length, size: u };
+                    if shown.as_ref() != Some(&v) { ui::player(&mut top, &v); shown = Some(v); }
+                    cv.px.fill(BLACK); ui::record(&mut cv, &s);
+                    if u < 1.0 {
+                        // the ring calms down, widens to the edge of the record and goes out there
+                        forms.update(&low(&spec, 1.0 - u), dt); ring.px.fill(BLACK); forms.ring_at(&mut ring.px, (159.5, 77.5), 1.0 + ui::WIDER * u);
+                        let k = (256.0 * (2.0 - 2.0 * u).min(1.0)) as u16; if k < 256 { for p in ring.px.iter_mut() { *p = p.map(|v| (v as u16 * k >> 8) as u8); } } cv.over(&ring);
+                    } else { forms.update(&spec, dt); }
+                    cv.over(&top); ui::label(&mut cv, &s, accent());
+                } else if player {
                     let v = facts(spec.kick > 0.5, nav.tip(), 1.0, &nav); forms.update(&spec, dt);
                     // the letters and lines are drawn again only when they say something new
                     if shown.as_ref() != Some(&v) { ui::player(&mut top, &v); shown = Some(v); }
-                    forms.draw(&mut cv.px, nav.look, &spec); cv.over(&top);
-                } else { paint(&mut cv); if hub { forms.update(&spec, dt); forms.ring_at(&mut cv.px, ui::HUB.0, ui::HUB.1); } }
+                    forms.draw(&mut cv.px, eyed, &spec); room(&mut cv, eyed); cv.over(&top);
+                } else { vinyl = 0.0; paint(&mut cv); if hub { forms.update(&spec, dt); forms.ring_at(&mut cv.px, ui::HUB.0, ui::HUB.1); } }
                 slide.draw(&mut cv.px, dt);
                 sun = sun.filter(|s| s.1.elapsed().as_millis() < 1000);
                 if let Some((sign, _)) = sun && !typing {
                     // where the page shows it itself, there is no sign
                     let shown = match sign { ui::Sign::Light(_) => nav.page == Page::Settings && ui::TABS[nav.tab] == "SCREEN", _ => player };
-                    if !shown { ui::sign(&mut cv, ink, sign, if player { ui::Where::Player(nav.look) } else if hub { ui::Where::Menu } else { ui::Where::Page }); }
+                    if !shown { ui::sign(&mut cv, ink, sign, if player { ui::Where::Player(eyed) } else if hub { ui::Where::Menu } else { ui::Where::Page }); }
                 }
                 // a number that is being typed, with the name of its song
                 if let Some(out) = nav.dial.out().filter(|_| !typing) {
@@ -551,19 +586,24 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
         let wait = if quit || !early.is_empty() { 0 } else if falling.is_some() { 25 } else if let Some(p) = pace { (p * 1000.0) as i32 }
             else if !dark && (slide.on() || turn.is_some() || glide.is_some() || nav.moving() || close.is_some() || waking.is_some() || ink.part > 0.0 && !player) { ((0.033 - drawn.elapsed().as_secs_f32()) * 1000.0).max(1.0) as i32 }
             else if asked.is_some() || again { 10 } else if reread.is_some() { 60 } else if dark { 1000 } else if typing { 150 } else { match nav.page {
-            Page::Player | Page::Menu => if playing || !forms.idle(&spec) { 33 } else { 66 /* silent: the picture only breathes */ },
+            Page::Player if vinyl > 0.0 && (sh.held.load(Relaxed) || vinyl < 1.0) => 16,
+            Page::Player if vinyl > 0.0 && f32::from_bits(sh.speed.load(Relaxed)).abs() > 0.01 => 25,
+            Page::Player | Page::Menu => if playing || !forms.idle(&spec) { 33 } else if rests { 1000 } else { 66 /* silent: the picture only breathes */ },
             Page::Tests => if sh.test.load(Relaxed) != 0 { 60 } else { 400 },
             _ => if sun.is_some() { 100 } else { 400 },
         } };
         // a typed number takes its song on time
         let wait = nav.dial.left().filter(|_| open.is_none()).map_or(wait, |s| wait.min((s * 1000.0) as i32 + 1));
+        let now = |b: &Instant| b.elapsed().as_secs_f64() * 1000.0; if !(typing || nav.typing()) { rub.stop(); } let wait = rub.left(now(&born)).map_or(wait, |w| wait.min(w));
         log.save();
-        let Some(pressed) = keys(kb, &mut board, wait) else { break };
+        let Some(mut pressed) = keys(kb, &mut board, wait) else { break };
         if !pressed.is_empty() { log.read(&board.seen, typing || nav.typing()); }
+        rub.see(&mut pressed, now(&born)); if !pressed.is_empty() || playing { calm = Instant::now(); }
         // the wait before a key is over when the key comes: Esc and the pick count from there
         if !pressed.is_empty() && open.is_none() { let n = Instant::now(); nav.tick((n - std::mem::replace(&mut ticked, n)).as_secs_f32(), &sh.set, sh.test.load(Relaxed) != 0); }
         let mut todo: std::collections::VecDeque<_> = std::mem::take(&mut early).into_iter().map(|k| (k.0, k.1, false)).chain(pressed.into_iter().map(|k| (k.0, k.1, true))).collect();
         if open.is_none() && nav.dial.due() { todo.push_front((nav::DUE, 1, false)); }
+        if (typing || nav.typing()) && rub.due(now(&born)) { todo.push_back((14, 2, false)); }
         while let Some((code, val, fresh)) = todo.pop_front() {
             if fresh && val != 2 {
                 let on = [(open.is_some(), "start"), (close.is_some(), "closing"), (waking.is_some(), "waking"), (falling.is_some(), "screen off"), (slide.on() || glide.is_some(), "page"), (turn.is_some(), "look"), (nav.moving(), "menu"), (sh.loading.load(Relaxed), "song loads")];
@@ -580,7 +620,7 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
             if val == 1 && !typing && let Some(k) = nav.under(code) { todo.push_front((code, 1, false)); todo.push_front((k, 0, false)); continue; }
             let was = (nav.page, nav.tab, nav.look, nav.dark, sh.set.get(fx::Id::Bright));
             let (test, place) = (sh.test.load(Relaxed), sh.song.load(Relaxed));
-            let now = nav::Now { set: &sh.set, mind: &sh.mind, songs: order.len(), queue: sh.list.lock().unwrap().len(), shelves: &shelves, shelf: shelves.of(place as usize), test: test != 0, done: test == 1 && sh.stage.load(Relaxed) == 2, mode: sh.mode.load(Relaxed) as usize, bright: bright.unwrap_or(75) };
+            let now = nav::Now { deck: can_dj, spins: sh.dj.load(Relaxed) && sh.mind.on().is_none(), set: &sh.set, mind: &sh.mind, songs: order.len(), queue: sh.list.lock().unwrap().len(), shelves: &shelves, shelf: shelves.of(place as usize), test: test != 0, done: test == 1 && sh.stage.load(Relaxed) == 2, mode: sh.mode.load(Relaxed) as usize, bright: bright.unwrap_or(75) };
             // the launcher does volume and light with Fn itself; here such a key only counts as a sign of life, and so does typing
             let own = !typing && !matches!(code, 113..=115 | 224 | 225);
             let what = if val == 0 { if code == 1 { close = None; } nav.up(code, &now) } else { nav.key(if own { code } else { 0 }, val == 2, &now) };
@@ -598,7 +638,7 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
                 else if matches!((was.0, nav.page), (Page::Player, Page::Menu) | (Page::Menu, Page::Player)) { slide.stop(); glide = Some(glide.map_or(0.0, |t| 1.0 - t)); }
                 else { glide = None; slide.start(&cv.px, nav::way(was.0, nav.page), 0); }
             }
-            if nav.look != was.2 { slide.stop(); turn = Some((was.2, 0.0)); }
+            if nav.look != was.2 { slide.stop(); turn = Some((was.2, 0.0)); eyed = nav.look; }
             if nav.page == Page::Settings && bright.is_some() && sh.set.get(fx::Id::Bright) != was.4 { light.set(sh.set.get(fx::Id::Bright)); }
             // what became of it, for the log; the numbers of a search stay out
             if val == 1 && !was.3 && code != nav::DUE {
@@ -622,9 +662,19 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
                 }
                 Do::Mute => { mute = !mute; mixer.ask(Ask::Mute(mute)); sun = Some((ui::Sign::Volume(vol, mute), Instant::now())); }
                 Do::Light(n) => if let Some(p) = light.percent() { let p = (p + 5 * n).clamp(10, 100); light.set(p); sh.set.put(fx::Id::Bright as usize, p); sun = Some((ui::Sign::Light(p), Instant::now())); },
-                Do::Repeat => sh.repeat.store((sh.repeat.load(Relaxed) + 1) % 3, Relaxed),
+                // only one of the two is on
+                Do::Repeat => { sh.repeat.store((sh.repeat.load(Relaxed) + 1) % 3, Relaxed); if sh.shuffle.swap(false, Relaxed) { let l = sh.list.lock().unwrap().clone(); sh.queue(l, Some(sh.song.load(Relaxed))); } }
+                Do::Preset => {
+                    let (m, z) = whole.next(&sh.set, sh.mode.load(Relaxed), sh.size.load(Relaxed)); sh.mode.store(m, Relaxed); sh.size.store(z, Relaxed);
+                    let (t, a) = if whole.at == 0 { ("PRESETS OFF", "your own sound") } else { let w = &fx::WHOLE[whole.at - 1]; (w.name, w.says) }; told_of = Some((t.into(), a.into(), Instant::now()));
+                }
+                Do::Sleep => {
+                    let m = match sh.mind.timer.load(Relaxed) { 0 => 15, m if m < 30 => 30, m if m < 60 => 60, _ => 0 }; sh.mind.timer.store(m, Relaxed); sh.mind.left.store(m * 60, Relaxed);
+                    told_of = Some(("SLEEP TIMER".into(), if m == 0 { "off".into() } else { format!("stops after {m} min") }, Instant::now()));
+                }
                 // the song that plays goes on, and the others follow it in the new order
-                Do::Shuffle => { sh.shuffle.fetch_xor(true, Relaxed); let l = sh.list.lock().unwrap().clone(); sh.queue(l, Some(sh.song.load(Relaxed))); }
+                Do::Shuffle => { if !sh.shuffle.fetch_xor(true, Relaxed) { sh.repeat.store(0, Relaxed); } let l = sh.list.lock().unwrap().clone(); sh.queue(l, Some(sh.song.load(Relaxed))); }
+                Do::Dj => { sh.dj.fetch_xor(true, Relaxed); }
                 Do::Mode(m) => sh.mode.store(m as u32, Relaxed),
                 Do::Size(n) => sh.size.store(if n == 0 { 2 } else { (sh.size.load(Relaxed) as i32 + n).rem_euclid(3) as u32 }, Relaxed),
                 Do::Pick(i) => { shelves.from = nav.shelf; sh.queue(order.clone(), Some(order[i])); sh.pick.store(order[i] + 1, Relaxed); sh.playing.store(true, Relaxed); }
@@ -653,12 +703,14 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
                 Do::Mind(i) => { sh.mind.start(i); sh.playing.store(true, Relaxed); }
                 Do::Songs => { sh.mind.kind.store(0, Relaxed); sh.playing.store(false, Relaxed); }
             }
+            whole.tuned(&sh.set, sh.mode.load(Relaxed), sh.size.load(Relaxed));
         }
     }
     if end.0 > 0 { eprintln!("end: {} pictures, longest gap {:.0} ms", end.0, end.1 * 1000.0); }
     light.on();
     if last.is_some() || sh.playing.load(Relaxed) { last = Some(now_on(&sh, &songs, &shelves, last.take())); pen.close(last.as_ref().unwrap()); }
     let _ = std::fs::write(keep.join("settings"), sh.set.save());
+    let _ = std::fs::write(keep.join("preset"), whole.save());
     let _ = std::fs::write(keep.join("folder"), shelves.name(shelves.from));
     let _ = std::fs::write(keep.join("mind"), sh.mind.save());
     let _ = std::fs::write(keep.join("look"), format!("{} {} {} {} {} {} {}", match nav.look { looks::Look::Ring => "ring", looks::Look::Disc => "disc", looks::Look::Lines => "lines" }, sh.mode.load(Relaxed), sh.size.load(Relaxed), nav.tab, nav.test, sh.repeat.load(Relaxed), sh.shuffle.load(Relaxed) as u8));
@@ -716,7 +768,9 @@ fn show_intro(sc: &mut Screen, kb: i32, board: &mut keys::Board, cv: &mut Canvas
 /// The spectrum at a part of its height, its past too.
 fn low(s: &spectrum::Spectrum, k: f32) -> spectrum::Spectrum { let mut m = s.clone(); if k < 1.0 { for v in m.bars.iter_mut().chain(&mut m.fine).chain(&mut m.lines) { *v *= k; } m.bass *= k; m.kick *= k; m.caps.fill(1.0); } m }
 /// The player with this spectrum.
-fn stand(cv: &mut Canvas, top: &mut Canvas, forms: &mut looks::Looks, m: &spectrum::Spectrum, dt: f32, v: &ui::View) { forms.update(m, dt); ui::player(top, v); forms.draw(&mut cv.px, v.look, m); cv.over(top); }
+fn stand(cv: &mut Canvas, top: &mut Canvas, forms: &mut looks::Looks, m: &spectrum::Spectrum, dt: f32, v: &ui::View) { forms.update(m, dt); ui::player(top, v); forms.draw(&mut cv.px, v.look, m); room(cv, v.look); cv.over(top); }
+/// The highest waves of Lines end under the row of icons.
+fn room(cv: &mut Canvas, l: looks::Look) { if l == looks::Look::Lines { cv.px[..(ui::WAVES * W) as usize].fill(BLACK); } }
 /// The menu without its ring; the names come in from the right, 0 to 1.
 #[allow(clippy::too_many_arguments)]
 fn menu(cv: &mut Canvas, ink: ui::Ink, nav: &nav::Nav, now: status::Now, run: u8, come: f32, shelves: &find::Shelves, shelf: Option<usize>) { ui::menu(cv, ink, &nav.wheel(come, now.clock, now.battery, run, shelves, shelf)); }
@@ -743,7 +797,7 @@ fn view(sh: &Shared, songs: &player::Songs, folders: &[String], tags: impl Fn(us
     let (number, count) = { let o = sh.list.lock().unwrap(); (o.iter().position(|&s| s as usize == n).map_or(1, |p| p + 1), o.len()) };
     let on = sh.mind.on();
     if let Some(i) = on { (t, a) = (mind::program(i).1.into(), "made right now, never repeats".into()); }
-    ui::View { repeat: sh.repeat.load(Relaxed) as u8, shuffle: sh.shuffle.load(Relaxed), title: F.clean(&t), artist: F.clean(&a), folder: F.clean(&folder), number, count, secs: sh.at.load(Relaxed) / 1000, length: if on.is_some() { 0 } else { match sh.length.load(Relaxed) { 0 => long, l => l } }, volume,
+    ui::View { preset: false, sleep: sh.mind.timer.load(Relaxed) > 0, record: false, dj: None, repeat: sh.repeat.load(Relaxed) as u8, shuffle: sh.shuffle.load(Relaxed), title: F.clean(&t), artist: F.clean(&a), folder: F.clean(&folder), number, count, secs: sh.at.load(Relaxed) / 1000, length: if on.is_some() { 0 } else { match sh.length.load(Relaxed) { 0 => long, l => l } }, volume,
         playing: sh.playing.load(Relaxed), loading: sh.loading.load(Relaxed) && sh.playing.load(Relaxed), dead: sh.dead.load(Relaxed), kick, tip, hint: false, endless: on.is_some(), timer: sh.mind.timer.load(Relaxed), left: sh.mind.left.load(Relaxed), mute, look, accent: ACCENTS[sh.set.get(fx::Id::Accent) as usize % ACCENTS.len()].1, grow: 1.0, time: (0, 0), power: None, run: 0 }
 }
 /// Every screen as a picture, in the states of art/ui.py, to compare with its pictures.
@@ -751,9 +805,10 @@ fn shots(dir: &str) {
     use fx::Id; use looks::Look;
     let mut c = Canvas::new(); let s = fx::Sets::default(); let i = ui::Ink { accent: ACCENTS[3].1, part: 1.0, way: 0 };
     let save = |c: &Canvas, n: &str| shot(c, format!("{dir}/{n}.ppm"));
-    let v = ui::View { repeat: 0, shuffle: false, title: F.clean("KEYGEN FUNK (Slowed + Reverb)"), artist: "Prey".into(), folder: "phonk".into(), number: 486, count: 1028, secs: 52, length: 139, volume: 45, playing: true, loading: false, dead: false, kick: true, hint: false, tip: false, endless: false, timer: 0, left: 0, mute: false, look: Look::Ring, accent: i.accent, grow: 1.0, time: (14, 22), power: Some((76, false)), run: 0 };
+    let v = ui::View { preset: false, sleep: false, record: false, dj: Some(false), repeat: 0, shuffle: false, title: F.clean("KEYGEN FUNK (Slowed + Reverb)"), artist: "Prey".into(), folder: "phonk".into(), number: 486, count: 1028, secs: 52, length: 139, volume: 45, playing: true, loading: false, dead: false, kick: true, hint: false, tip: false, endless: false, timer: 0, left: 0, mute: false, look: Look::Ring, accent: i.accent, grow: 1.0, time: (14, 22), power: Some((76, false)), run: 0 };
     for (n, l) in [("ring", Look::Ring), ("disc", Look::Disc), ("lines", Look::Lines)] { ui::player(&mut c, &ui::View { look: l, ..v.clone() }); save(&c, n); }
-    for (n, l) in [("ring", Look::Ring), ("disc", Look::Disc), ("lines", Look::Lines)] { for (r, s) in [(1, false), (2, true)] { ui::player(&mut c, &ui::View { look: l, repeat: r, shuffle: s, ..v.clone() }); save(&c, &format!("repeat-{r}-{n}")); } }
+    for (n, l) in [("ring", Look::Ring), ("disc", Look::Disc), ("lines", Look::Lines)] { for (r, s) in [(1, false), (2, true)] { ui::player(&mut c, &ui::View { look: l, repeat: r, shuffle: s, dj: Some(s), ..v.clone() }); save(&c, &format!("repeat-{r}-{n}")); } }
+    for (n, held, ready, sp) in [("dj", false, true, 1.0), ("dj-back", true, true, -1.6), ("dj-loads", false, false, 1.0)] { let w = ui::View { record: true, dj: Some(true), ..v.clone() }; let mut t = Canvas::new(); ui::player(&mut t, &w); c.px.fill(BLACK); ui::record(&mut c, &ui::Spin { angle: 40.0, v: sp, held, ready, playing: true, secs: 52, length: 139, size: 1.0 }); c.over(&t); ui::label(&mut c, &ui::Spin { angle: 40.0, v: sp, held, ready, playing: true, secs: 52, length: 139, size: 1.0 }, i.accent); save(&c, n); }
     for k in 0..12 { ui::player(&mut c, &ui::View { kick: false, ..v.clone() }); let mut f = start::Fall::new(c.px.clone()); f.draw(k as f32 * 0.05, &mut c.px); save(&c, &format!("y-end-{k:02}")); }
     ui::player(&mut c, &ui::View { tip: true, ..v.clone() }); save(&c, "ring-keys");
     ui::player(&mut c, &ui::View { title: "VOCE NA MIRA JUMPSTYLE (Slowed)".into(), artist: "".into(), number: 990, playing: false, secs: 101, length: 163, kick: false, look: Look::Disc, ..v.clone() }); save(&c, "disc-paused");
@@ -771,9 +826,9 @@ fn shots(dir: &str) {
     for (n, t) in [("tests", t(1, false, 0, 0)), ("test-sweep", t(1, true, 1240, 0)), ("test-hearing", t(0, true, 0, 0)), ("test-result", t(0, false, 0, 2)), ("test-result-speaker", ui::Testing { low: 0, speaker: true, ..t(0, false, 0, 2) }), ("test-bass-speaker", ui::Testing { speaker: true, ..t(3, true, 420, 0) })] { ui::tests(&mut c, i, &t); save(&c, n); }
     let m = mind::Mix::default(); m.load(&["60 6 0 3 0 0 0 0 2 6 3 1"; 6].join(";")); m.kind.store(2, Relaxed); m.timer.store(30, Relaxed); m.left.store(1440, Relaxed);
     let still = ui::Slide::default(); ui::mind(&mut c, i, &m, 8, &still, true); save(&c, "endless"); ui::mind(&mut c, i, &m, 1, &still, true); save(&c, "endless-program"); ui::mind(&mut c, i, &m, mind::ROWS - 1, &still, false); save(&c, "endless-timer");
-    ui::help(&mut c, i); save(&c, "help"); ui::player(&mut c, &ui::View { hint: true, ..v.clone() }); ui::sign(&mut c, i, ui::Sign::Light(60), ui::Where::Player(Look::Ring)); save(&c, "x-light");
+    ui::help(&mut c, i); save(&c, "help"); ui::credits(&mut c, i, false); save(&c, "credits"); ui::credits(&mut c, i, true); save(&c, "credits-coin"); ui::player(&mut c, &ui::View { hint: true, ..v.clone() }); ui::sign(&mut c, i, ui::Sign::Light(60), ui::Where::Player(Look::Ring)); save(&c, "x-light");
     let mut l = looks::Looks::new(); l.update(&spectrum::Spectrum::new(), 0.03);
-    for (n, wheel, b) in [("menu", 2, (76, false)), ("menu-low", 0, (12, false)), ("menu-charging", 3, (50, true)), ("menu-folder", 10, (76, false)), ("menu-songs", 21, (76, false))] { let mut nav = nav::Nav::default(); (nav.folder, nav.wheel) = (wheel / 10, wheel % 10); menu(&mut c, i, &nav, status::Now { clock: (14, 22), battery: Some(b), charging: b.1 }, 8 * b.1 as u8, 1.0, &find::Shelves::new(&["phonk", "phonk", "nightcore"], ""), Some(1)); l.ring_at(&mut c.px, ui::HUB.0, ui::HUB.1); save(&c, n); }
+    for (n, wheel, b) in [("menu", 2, (76, false)), ("menu-low", 0, (12, false)), ("menu-charging", 3, (50, true)), ("menu-last", 5, (76, false)), ("menu-folder", 10, (76, false)), ("menu-songs", 21, (76, false))] { let mut nav = nav::Nav::default(); (nav.folder, nav.wheel) = (wheel / 10, wheel % 10); menu(&mut c, i, &nav, status::Now { clock: (14, 22), battery: Some(b), charging: b.1 }, 8 * b.1 as u8, 1.0, &find::Shelves::new(&["phonk", "phonk", "nightcore"], ""), Some(1)); l.ring_at(&mut c.px, ui::HUB.0, ui::HUB.1); save(&c, n); }
     ui::settings(&mut c, i, &s, &mind::Mix::default(), 0, ui::SIZE, 2, 1, "audio"); save(&c, "set-size"); ui::player(&mut c, &ui::View { hint: true, look: Look::Lines, ..v.clone() }); save(&c, "x-hint-lines");
     ui::empty(&mut c, i); save(&c, "x-empty"); c.px.fill(BLACK); ui::loading(&mut c, 0.42); save(&c, "x-loading");
 }
@@ -784,7 +839,7 @@ mod tests {
     static SHELVES: std::sync::LazyLock<find::Shelves> = std::sync::LazyLock::new(|| find::Shelves::new(&["b", "b", "a", "b", ""], ""));
     #[test]
     fn keys_do_what_is_printed_on_them() {
-        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); let now = nav::Now { set: &set, mind: &mind, songs: 9, queue: 9, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
+        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); let now = nav::Now { deck: true, spins: false, set: &set, mind: &mind, songs: 9, queue: 9, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
         let mut n = nav::Nav::default();
         assert_eq!([16, 17, 18, 30, 31, 32, 22, 23, 28, 33, 44, 46, 0].map(|k| n.key(k, false, &now)), [Do::Play, Do::Skip(-1), Do::Skip(1), Do::Mute, Do::Volume(-1), Do::Volume(1), Do::Light(-1), Do::Light(1), Do::Play, Do::Volume(1), Do::Seek(-10), Do::Seek(10), Do::Nothing]);
         // S is quieter on the 3D tab too, and the size is a setting
@@ -793,7 +848,7 @@ mod tests {
     }
     #[test]
     fn enter_on_a_slider_starts_the_own_mix() {
-        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); mind.load(""); let now = nav::Now { set: &set, mind: &mind, songs: 9, queue: 9, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
+        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); mind.load(""); let now = nav::Now { deck: true, spins: false, set: &set, mind: &mind, songs: 9, queue: 9, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
         let mut n = nav::Nav::default(); n.key(50, false, &now); n.key(108, false, &now); n.key(108, false, &now);
         // nothing is up: nothing starts. A slider alone starts nothing either
         assert_eq!(n.key(28, false, &now), nav::Do::Nothing); assert_eq!(n.key(106, false, &now), nav::Do::Nothing); assert!(mind.on().is_none() && !mind.empty());
@@ -801,7 +856,7 @@ mod tests {
     }
     #[test]
     fn the_first_row_of_a_folder_leads_out() {
-        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); let now = nav::Now { set: &set, mind: &mind, songs: 3, queue: 3, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
+        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); let now = nav::Now { deck: true, spins: false, set: &set, mind: &mind, songs: 3, queue: 3, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
         let mut n = nav::Nav::default(); let at = |n: &mut nav::Nav, k: u16| { n.key(k, false, &now); (n.out(), n.at()) };
         assert_eq!(at(&mut n, 38), (false, Some(0))); assert_eq!([103, 103, 103, 108, 108, 108, 103].map(|k| at(&mut n, k)), [(true, None), (false, Some(2)), (false, Some(1)), (false, Some(2)), (true, None), (false, Some(0)), (true, None)]);
         // the search and another order leave it, the next opening too; ENTER goes back like Esc
@@ -810,7 +865,7 @@ mod tests {
     }
     #[test]
     fn enter_on_the_sliders_is_the_own_mix() {
-        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); mind.load(""); let now = nav::Now { set: &set, mind: &mind, songs: 9, queue: 9, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
+        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); mind.load(""); let now = nav::Now { deck: true, spins: false, set: &set, mind: &mind, songs: 9, queue: 9, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
         let mut n = nav::Nav::default(); n.key(50, false, &now); n.key(108, false, &now); n.tick(9.0, &set, false); assert!(!n.slide.none());
         // all off, and the pulse alone makes no sound: a word instead
         assert_eq!(n.key(28, false, &now), nav::Do::Nothing); assert!(n.slide.none() && n.moving()); n.key(106, false, &now); assert!(!n.slide.none()); assert_eq!(n.key(28, false, &now), nav::Do::Nothing); assert!(n.slide.none());
@@ -822,7 +877,7 @@ mod tests {
     }
     #[test]
     fn endless_is_a_list_below_its_programs() {
-        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); mind.load(""); let now = nav::Now { set: &set, mind: &mind, songs: 9, queue: 9, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
+        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); mind.load(""); let now = nav::Now { deck: true, spins: false, set: &set, mind: &mind, songs: 9, queue: 9, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
         let p = mind::PROGRAMS.len(); let mut seen: Vec<_> = (p..mind::ROWS).map(ui::line).collect(); seen.sort(); assert_eq!(seen, (p..mind::ROWS).collect::<Vec<_>>());
         // each program moves something that is seen without scrolling
         let top = || (p..p + 5).map(|r| mind.row(ui::line(r)).1).collect::<Vec<_>>(); let songs = top(); for i in 0..p { mind.start(i); assert_ne!(top(), songs, "{i}"); } mind.kind.store(0, Relaxed);
@@ -834,7 +889,7 @@ mod tests {
     }
     #[test]
     fn what_does_nothing_is_not_changed() {
-        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); mind.load(""); let now = |mode| nav::Now { set: &set, mind: &mind, songs: 9, queue: 9, shelves: &SHELVES, shelf: 1, test: false, done: false, mode, bright: 75 };
+        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); mind.load(""); let now = |mode| nav::Now { deck: true, spins: false, set: &set, mind: &mind, songs: 9, queue: 9, shelves: &SHELVES, shelf: 1, test: false, done: false, mode, bright: 75 };
         let mut n = nav::Nav::default(); n.page = Page::Settings;
         for (tab, id, mode, works) in [(0, ui::SIZE, 0, false), (0, ui::SIZE, 1, true), (0, fx::Id::Echo as usize, 0, false), (0, fx::Id::Echo as usize, 1, true), (0, fx::Id::Spin as usize, 1, false), (0, fx::Id::Way as usize, 2, true), (4, fx::Id::Cross as usize, 2, false), (4, fx::Id::Cross as usize, 0, true), (4, fx::Id::Width as usize, 0, true)] {
             n.tab = tab; for _ in 0..20 { if n.pick() == id { break; } n.key(108, false, &now(mode)); } assert_eq!(n.pick(), id);
@@ -846,7 +901,7 @@ mod tests {
     }
     #[test]
     fn while_searching_keys_only_type() {
-        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); let now = nav::Now { set: &set, mind: &mind, songs: 3, queue: 3, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
+        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); let now = nav::Now { deck: true, spins: false, set: &set, mind: &mind, songs: 3, queue: 3, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
         let fill = |n: &mut nav::Nav| n.find.fill(["Sweet Home", "Kites", "Home"].iter().map(|t| find::Entry::new(t, "", "")).collect(), n.song);
         let mut n = nav::Nav::default(); assert_eq!(n.key(38, false, &now), Do::Shelf); n.song = 1; assert_eq!(n.key(34, false, &now), Do::Find); fill(&mut n); assert!(n.typing() && n.at() == Some(1));
         // H, O, M, E are help, screen off, ENDLESS and next elsewhere; a held letter comes once
@@ -861,20 +916,20 @@ mod tests {
     }
     #[test]
     fn esc_steps_back_when_short_and_the_dark_wakes() {
-        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); let now = nav::Now { set: &set, mind: &mind, songs: 9, queue: 9, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
+        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); let now = nav::Now { deck: true, spins: false, set: &set, mind: &mind, songs: 9, queue: 9, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
         let mut n = nav::Nav::default(); n.key(50, false, &now); n.key(1, false, &now); assert!(n.leaving() && n.page == Page::Endless); n.tick(0.1, &set, false); n.up(1, &now); assert!(!n.leaving() && n.page == Page::Player && !n.hint());
         n.key(1, false, &now); n.up(1, &now); assert!(n.hint()); n.key(50, false, &now); n.key(1, false, &now); n.tick(0.7, &set, false); n.up(1, &now); assert!(n.page == Page::Player); n.key(1, false, &now); n.tick(0.7, &set, false); n.up(1, &now); assert!(n.page == Page::Player); n.key(50, false, &now);
         n.key(24, false, &now); assert!(n.dark); n.key(1, false, &now); assert!(!n.dark && !n.leaving() && n.page == Page::Endless); n.key(24, false, &now); n.key(0, false, &now); assert!(!n.dark);
     }
     #[test]
     fn v_changes_the_look_like_b() {
-        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); let now = nav::Now { set: &set, mind: &mind, songs: 9, queue: 9, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
+        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); let now = nav::Now { deck: true, spins: false, set: &set, mind: &mind, songs: 9, queue: 9, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
         // plain and Sym; Fn gives V the plain code
         for v in [47, 90] { let (mut a, mut b) = (nav::Nav::default(), nav::Nav::default()); for _ in 0..3 { a.key(keys::plain(v), false, &now); b.key(48, false, &now); assert!(a.look == b.look); } }
     }
     #[test]
     fn digits_are_the_number_of_a_song() {
-        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); let now = |songs, queue| nav::Now { set: &set, mind: &mind, songs, queue, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
+        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); let now = |songs, queue| nav::Now { deck: true, spins: false, set: &set, mind: &mind, songs, queue, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
         let digits = |n: &mut nav::Nav, q: usize, t: &str| t.bytes().map(|b| n.key(if b == b'0' { 11 } else { b as u16 - 47 }, false, &now(q, q))).collect::<Vec<_>>();
         let mut n = nav::Nav::default(); let on = |n: &nav::Nav| (n.dial.text().to_string(), n.dial.open());
         // no digit can follow: at once. More digits right behind it are no new number
@@ -902,7 +957,7 @@ mod tests {
     }
     #[test]
     fn the_menu_and_keys_over_each_other() {
-        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); let now = nav::Now { set: &set, mind: &mind, songs: 9, queue: 9, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
+        let (set, mind) = (fx::Sets::default(), mind::Mix::default()); let now = nav::Now { deck: true, spins: false, set: &set, mind: &mind, songs: 9, queue: 9, shelves: &SHELVES, shelf: 1, test: false, done: false, mode: 1, bright: 75 };
         // every entry opens its page, and Esc goes back to the same entry
         let mut n = nav::Nav::default(); n.key(15, false, &now); n.up(15, &now);
         let mut to = vec![];
@@ -924,7 +979,9 @@ mod tests {
         }
         // every page of settings is there once, and every setting is on one of them
         for t in 0..ui::TABS.len() { assert_eq!(to.iter().filter(|e| **e == nav::To::Tab(t)).count(), 1, "{}", ui::TABS[t]); } let mut all: Vec<_> = (0..ui::TABS.len()).flat_map(ui::tab_rows).collect(); all.sort(); assert_eq!(all, (0..fx::SET.len()).collect::<Vec<_>>());
-        for p in [Page::Endless, Page::Tests, Page::Help] { assert_eq!(to.iter().filter(|e| **e == nav::To::Page(p)).count(), 1, "{p:?}"); }
+        for p in [Page::Endless, Page::Tests, Page::Help, Page::Credits] { assert_eq!(to.iter().filter(|e| **e == nav::To::Page(p)).count(), 1, "{p:?}"); }
+        // the credits: Enter shows the other code, and they open with the first one again
+        n.go(Page::Credits); for on in [true, false, true] { n.key(28, false, &now); assert_eq!((n.page, n.coin), (Page::Credits, on)); } n.key(28, true, &now); assert!(n.coin); n.key(1, false, &now); n.up(1, &now); n.go(Page::Credits); assert!(!n.coin); n.go(Page::Menu);
         // a long Tab is none; Tab again closes
         n.key(15, false, &now); n.tick(1.6, &set, false); n.up(15, &now); assert!(n.page == Page::Menu); n.key(15, false, &now); n.tick(1.4, &set, false); n.up(15, &now); assert!(n.page == Page::Player);
         // the next key comes before Tab or Esc is up
@@ -942,7 +999,7 @@ mod tests {
     #[test]
     fn the_time_of_endless_music_stands_where_a_songs_does() {
         // what changes from one time to another is where the numbers stand; so early in a song its bar doesn't move yet
-        let v = ui::View { repeat: 0, shuffle: false, title: "x".into(), artist: String::new(), folder: String::new(), number: 1, count: 1, secs: 0, length: 599, volume: 35, playing: true, loading: false, dead: false, kick: false, hint: false, tip: false, endless: false, timer: 0, left: 0, mute: false, look: looks::Look::Ring, accent: ACCENTS[0].1, grow: 1.0, time: (14, 22), power: None, run: 0 };
+        let v = ui::View { preset: false, sleep: false, record: false, dj: Some(false), repeat: 0, shuffle: false, title: "x".into(), artist: String::new(), folder: String::new(), number: 1, count: 1, secs: 0, length: 599, volume: 35, playing: true, loading: false, dead: false, kick: false, hint: false, tip: false, endless: false, timer: 0, left: 0, mute: false, look: looks::Look::Ring, accent: ACCENTS[0].1, grow: 1.0, time: (14, 22), power: None, run: 0 };
         for look in [looks::Look::Ring, looks::Look::Disc, looks::Look::Lines] { for (a, b) in [(2, 8), (5, 31)] {
             let draw = |endless: bool, secs: u32| { let mut c = Canvas::new(); ui::player(&mut c, &ui::View { endless, secs, length: if endless { 0 } else { 599 }, look, ..v.clone() }); c.px };
             let changed = |e: bool| { let (p, q) = (draw(e, a), draw(e, b)); (0..p.len()).filter(|&i| p[i] != q[i]).map(|i| (i, p[i])).collect::<Vec<_>>() };

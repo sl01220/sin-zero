@@ -161,6 +161,26 @@ impl Canvas {
     }
     pub fn right(&mut self, f: &Font, s: &str, x: i32, y: i32, c: Rgb) { self.text(f, s, x - f.width(s), y, c); }
     pub fn mid(&mut self, f: &Font, s: &str, x: f32, y: i32, c: Rgb) { self.text(f, s, (x - f.width(s) as f32 / 2.0).round_ties_even() as i32, y, c); }
+    /// The Optic eye, `w` wide.
+    pub fn eye(&mut self, x: f32, y: f32, w: f32, c: Rgb) {
+        const P: [&[(f32, f32)]; 4] = [
+            &[(7.5, 57.5), (35., 30.), (85., 30.), (112.5, 57.5), (102.5, 57.5), (82.5, 37.5), (37.5, 37.5), (17.5, 57.5)],
+            &[(17.5, 62.5), (37.5, 82.5), (82.5, 82.5), (102.5, 62.5), (112.5, 62.5), (85., 90.), (35., 90.), (7.5, 62.5)],
+            &[(40., 57.5), (60., 37.5), (80., 57.5), (67.5, 57.5), (60., 50.), (52.5, 57.5)],
+            &[(52.5, 62.5), (60., 70.), (67.5, 62.5), (80., 62.5), (60., 82.5), (40., 62.5)],
+        ];
+        for p in P { let q: Vec<_> = p.iter().map(|q| (x + (q.0 - 7.5) * w / 105.0, y + (q.1 - 30.0) * w / 105.0)).collect(); self.poly(&q, c); }
+    }
+    /// A QR code on a white card `w` wide: github.com/sl01220 with the eye in its middle, or the address for donations.
+    pub fn qr(&mut self, x: i32, y: i32, w: i32, coin: bool) {
+        static G: &[u8] = include_bytes!("../assets/credits.bin"); static C: &[u8] = include_bytes!("../assets/bitcoin.bin");
+        let b = if coin { C } else { G };
+        let s = b[0] as i32; let (m, cut) = ((w - s * 3) / 2, if s <= 33 { 9 } else { 11 }); let hole = (s - cut) / 2..(s + cut) / 2;
+        self.rr(x as f32, y as f32, w as f32, w as f32, 5.0, [255; 3]);
+        for j in 0..s { for i in 0..s { if b[1 + (j * 5 + i / 8) as usize] >> (7 - i % 8) & 1 == 1 && !(hole.contains(&i) && hole.contains(&j)) { self.rect(x + m + i * 3, y + m + j * 3, 3, 3, BLACK); } } }
+        if coin { let (a, t) = (x + w / 2, y + w / 2); self.disc(a as f32 + 0.5, t as f32 + 0.5, 13.0, [247, 147, 26]); let f = &F.j20; self.text(f, "B", a - f.width("B") / 2 + 1, t - f.cap / 2, [255; 3]); for i in [-2, 2] { self.rect(a + i, t - f.cap / 2 - 2, 2, 2, [255; 3]); self.rect(a + i, t - f.cap / 2 + f.cap, 2, 2, [255; 3]); } return; }
+        self.eye(x as f32 + w as f32 / 2.0 - 12.5, y as f32 + w as f32 / 2.0 - 7.0, 25.0, BLACK);
+    }
     /// Another picture's light on top of this one.
     pub fn over(&mut self, o: &Canvas) { for (p, q) in self.px.iter_mut().zip(&o.px) { for i in 0..3 { p[i] = p[i].max(q[i]); } } }
 }

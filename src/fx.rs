@@ -93,6 +93,54 @@ impl Sets {
     }
 }
 
+/// A whole sound with one key: every sound setting, the 3D mode and the room. What is not named stands at its start.
+pub struct Whole { pub name: &'static str, pub says: &'static str, mode: u32, size: u32, set: &'static [(Id, i32)] }
+pub const WHOLE: [Whole; 8] = [
+    Whole { name: "SLOWED", says: "slow, deep, in a big room", mode: 1, size: 1, set: &[(Id::Speed, 85), (Id::Echo, 150), (Id::Bass, 3), (Id::Warm, 20), (Id::Gain, 1)] },
+    Whole { name: "NIGHTCORE", says: "fast, high and bright", mode: 0, size: 2, set: &[(Id::Speed, 125), (Id::Treble, 2), (Id::Shine, 20), (Id::Width, 120)] },
+    Whole { name: "8D", says: "goes round your head", mode: 2, size: 1, set: &[(Id::Spin, 10), (Id::Echo, 80), (Id::Bass, 2)] },
+    Whole { name: "CONCERT", says: "a huge hall", mode: 1, size: 2, set: &[(Id::Echo, 180), (Id::Bass, 3), (Id::Treble, 2), (Id::Width, 120)] },
+    Whole { name: "BASS", says: "as low as it goes", mode: 0, size: 2, set: &[(Id::Preset, 1), (Id::Bass, 5), (Id::Warm, 20), (Id::Gain, 2)] },
+    Whole { name: "VOICE", says: "the singer in front", mode: 0, size: 2, set: &[(Id::Preset, 3), (Id::Width, 70), (Id::Even, 1), (Id::Gain, 6)] },
+    Whole { name: "OLD TAPE", says: "warm, dull, a bit slow", mode: 0, size: 2, set: &[(Id::Preset, 7), (Id::Warm, 50), (Id::Width, 70), (Id::Speed, 95), (Id::Gain, 4)] },
+    Whole { name: "LATE NIGHT", says: "clear when it is quiet", mode: 0, size: 2, set: &[(Id::Preset, 8), (Id::Night, 60), (Id::Even, 1), (Id::Cross, 40), (Id::Gain, 8)] },
+];
+type State = ([i32; N], u32, u32);
+fn screen(i: usize) -> bool { SET[i].group == "SCREEN" }
+/// Which whole preset is on: 0 is none. `own`: how it sounded before, and will again after the last one.
+pub struct Presets { pub at: usize, own: State, now: State }
+impl Presets {
+    fn state(s: &Sets, mode: u32, size: u32) -> State { (std::array::from_fn(|i| if screen(i) { 0 } else { s.raw(i) }), mode, size) }
+    /// `saved`: what `save` gave. The settings themselves are already loaded.
+    pub fn new(s: &Sets, mode: u32, size: u32, saved: &str) -> Presets {
+        let now = Presets::state(s, mode, size); let mut own = now; let mut at = 0;
+        for l in saved.lines() { if let Some((k, v)) = l.split_once(' ') && let Ok(v) = v.trim().parse::<i32>() { match k {
+            "at" => at = (v.max(0) as usize).min(WHOLE.len()), "mode" => own.1 = v.clamp(0, 2) as u32, "size" => own.2 = v.clamp(0, 2) as u32,
+            _ => if let Some(i) = SET.iter().position(|s| s.key == k) && !screen(i) { own.0[i] = v.clamp(SET[i].min, SET[i].max); },
+        } } }
+        Presets { at, own: if at > 0 { own } else { now }, now }
+    }
+    pub fn save(&self) -> String { format!("at {}
+mode {}
+size {}
+", self.at, self.own.1, self.own.2) + &(0..N).filter(|&i| !screen(i)).map(|i| format!("{} {}\n", SET[i].key, self.own.0[i])).collect::<String>() }
+    /// The next one, and after the last your own sound again. Gives the mode and the room.
+    pub fn next(&mut self, s: &Sets, mode: u32, size: u32) -> (u32, u32) {
+        self.tuned(s, mode, size); if self.at == 0 { self.own = Presets::state(s, mode, size); }
+        self.at = (self.at + 1) % (WHOLE.len() + 1);
+        self.now = if self.at == 0 { self.own } else {
+            let w = &WHOLE[self.at - 1]; let t = Sets::default(); for (i, v) in w.set { t.put(*i as usize, *v); }
+            // these two belong to your ears and your headphones, not to a sound
+            for i in [Id::Balance, Id::Swap] { t.put(i as usize, self.own.0[i as usize]); }
+            Presets::state(&t, w.mode, w.size)
+        };
+        for i in (0..N).filter(|&i| !screen(i)) { s.0[i].store(self.now.0[i], Relaxed); }
+        (self.now.1, self.now.2)
+    }
+    /// Any change by hand makes it your own sound: no preset is on then.
+    pub fn tuned(&mut self, s: &Sets, mode: u32, size: u32) { if self.at > 0 && Presets::state(s, mode, size) != self.now { self.at = 0; } }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Bi { c: [f32; 5], z: [[f32; 2]; 2] }
 impl Bi {
@@ -186,6 +234,23 @@ mod tests {
         let (mut b, mut a, mut e, mut n) = (Before::new(), After::new(), 0f32, 0);
         for k in 0..300 { let mut x: Block = std::array::from_fn(|i| [0.02 * (std::f32::consts::TAU * f * (k * B + i) as f32 / 48000.0).sin(); 2]); b.run(&mut x, s); a.run(&mut x, s, true); if k > 200 { e += x.iter().map(|v| v[0] * v[0]).sum::<f32>(); n += B; } }
         20.0 * ((e / n as f32 * 2.0).sqrt() / 0.02).log10()
+    }
+    #[test]
+    fn whole_presets_go_round_and_a_change_by_hand_ends_them() {
+        let s = Sets::default(); s.put(Id::Bass as usize, 7); s.put(Id::Balance as usize, -20); s.put(Id::Accent as usize, 1); let mine = s.save();
+        let mut p = Presets::new(&s, 2, 0, ""); let (mut m, mut z) = (2, 0); let mut seen = vec![mine.clone()];
+        for k in 1..=WHOLE.len() {
+            (m, z) = p.next(&s, m, z); assert_eq!(p.at, k); p.tuned(&s, m, z); assert_eq!(p.at, k); assert!(!seen.contains(&s.save())); seen.push(s.save());
+            assert!(s.get(Id::Balance) == -20 && s.get(Id::Accent) == 1); for (i, v) in WHOLE[k - 1].set { assert_eq!(s.get(*i), *v); }
+            // the light is no part of the sound; closed and opened again it is still on
+            s.put(Id::Accent as usize, 2); p.tuned(&s, m, z); assert_eq!(p.at, k); s.put(Id::Accent as usize, 1); p = Presets::new(&s, m, z, &p.save()); assert_eq!(p.at, k);
+        }
+        (m, z) = p.next(&s, m, z); assert!(p.at == 0 && (m, z) == (2, 0) && s.save() == mine);
+        for change in 0..3 {
+            (m, z) = p.next(&s, m, z); assert_eq!(p.at, 1); let (s, mut m, mut z) = (&s, m, z); match change { 0 => s.step(Id::E1k as usize, 1), 1 => m = 0, _ => z = 0 } p.tuned(s, m, z); assert_eq!(p.at, 0); let (now, was) = (s.save(), (m, z));
+            // the tuned sound stays, and is the one that comes back
+            for _ in 0..=WHOLE.len() { (m, z) = p.next(s, m, z); } assert!(p.at == 0 && (m, z) == was && s.save() == now);
+        }
     }
     #[test]
     fn what_is_heard_in_each_mode() {

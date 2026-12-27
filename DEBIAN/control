@@ -1,5 +1,5 @@
 Package: sin-zero
-Version: 0.4.5
+Version: 0.7.6
 Architecture: arm64
 Maintainer: sl01220 <273751795+sl01220@users.noreply.github.com>
 Depends: ffmpeg, pulseaudio-utils

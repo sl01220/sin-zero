@@ -12,12 +12,16 @@ use crate::tone::TESTS;
 use crate::ui::{self, Ink, NAMES, PART, SHIFT, SIZE, Slide, TABS, line, next, silent, tab_rows, unused};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Page { Player, Menu, Songs, Settings, Tests, Endless, Help }
+pub enum Page { Player, Menu, Songs, Settings, Tests, Endless, Help, Credits }
 /// What the app has to do. Settings and the ENDLESS mixer are changed right here, as both can be changed by anyone.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Do {
     /// Repeat: off, all, this one. Shuffle: on or off.
-    Repeat, Shuffle, Nothing, /** Play or pause. */ Play, /** Songs forward or back. */ Skip(i32), /** Seconds. */ Seek(i32),
+    Repeat, Shuffle,
+    /// The next whole sound; the next time after which the music stops.
+    Preset, Sleep,
+    /// The turntable on or off.
+    Dj, Nothing, /** Play or pause. */ Play, /** Songs forward or back. */ Skip(i32), /** Seconds. */ Seek(i32),
     /// One step louder or softer; while a test sounds, not above 50.
     Volume(i32),
     /// Off, Room, Spin; a room size up or down, 0: the usual one.
@@ -37,7 +41,7 @@ pub enum Do {
     /// Show the intro of the very first start once more.
     Intro }
 /// What the keys need to know.
-pub struct Now<'a> { pub set: &'a Sets, pub mind: &'a mind::Mix, /** How many songs the list has. */ pub songs: usize, /** And how many the folder that plays. */ pub queue: usize, pub shelves: &'a Shelves, /** The playing song's folder. */ pub shelf: usize,
+pub struct Now<'a> { /** There is a motion sensor for the turntable. */ pub deck: bool, /** It is on: the record stands there instead of the look. */ pub spins: bool, pub set: &'a Sets, pub mind: &'a mind::Mix, /** How many songs the list has. */ pub songs: usize, /** And how many the folder that plays. */ pub queue: usize, pub shelves: &'a Shelves, /** The playing song's folder. */ pub shelf: usize,
     /// A test sounds; the hearing test shows its result.
     pub test: bool, pub done: bool, /** The 3D sound: off, Room, Spin. */ pub mode: usize, /** The brightness from before the app was opened: R goes back to it. */ pub bright: i32 }
 const LOOKS: [Look; 3] = [Look::Ring, Look::Disc, Look::Lines];
@@ -50,7 +54,7 @@ pub const SHELF: usize = 2;
 const SEARCH: u16 = 34;
 /// The main menu and its folders. BACK stands last, and as the wheel has no end that is right above the first name.
 pub const MENUS: [&[(&str, To)]; 2] = [
-    &[("SONGS", To::Folder(SHELF)), ("ENDLESS", To::Page(Page::Endless)), ("AUDIO", To::Folder(1)), (NAMES[6], To::Tab(6)), ("HELP", To::Page(Page::Help))],
+    &[("SONGS", To::Folder(SHELF)), ("ENDLESS", To::Page(Page::Endless)), ("AUDIO", To::Folder(1)), (NAMES[6], To::Tab(6)), ("HELP", To::Page(Page::Help)), ("CREDITS", To::Page(Page::Credits))],
     &[(NAMES[1], To::Tab(1)), (NAMES[0], To::Tab(0)), (NAMES[2], To::Tab(2)), (NAMES[3], To::Tab(3)), (NAMES[5], To::Tab(5)), (NAMES[4], To::Tab(4)), ("SOUND TESTS", To::Page(Page::Tests)), ("BACK", To::Back)]];
 /// The folder and the place an entry has.
 fn find(to: To) -> Option<(usize, usize)> { MENUS.iter().enumerate().find_map(|(f, m)| Some((f, m.iter().position(|e| e.1 == to)?))) }
@@ -95,7 +99,7 @@ impl Dial {
     pub fn due(&self) -> bool { self.left() == Some(0.0) }
 }
 
-pub struct Nav { pub page: Page, /** The picked entry of the menu, and how far the wheel still has to turn, in entries. */ pub wheel: usize, pub turn: f32,
+pub struct Nav { /** The credits show the address for donations. */ pub coin: bool, pub page: Page, /** The picked entry of the menu, and how far the wheel still has to turn, in entries. */ pub wheel: usize, pub turn: f32,
     /// The open folder, 0 for the main menu, and the names that are just leaving: folder, picked entry, 1 into a folder or -1 back, seconds.
     pub folder: usize, gone: Option<(usize, usize, i32, f32)>,
     /// The page was opened from the menu, so Esc goes back there. How long Tab has been down.
@@ -106,7 +110,7 @@ pub struct Nav { pub page: Page, /** The picked entry of the menu, and how far t
     /** Seconds since the app started, since something was picked, since any key. */ pub born: f32, moved: f32, idle: f32,
     /// How long Esc has been down, how long ago the hint about it came, and which way the pick went: -1, 0 or 1.
     esc: Option<f32>, hint: f32, way: i32 }
-impl Default for Nav { fn default() -> Nav { Nav { page: Page::Player, wheel: 0, turn: 0.0, folder: 0, gone: None, inner: false, tabbed: None, look: Look::Ring, tab: 0, picks: std::array::from_fn(|t| tab_rows(t).start), song: 0, shelf: 0, dial: Dial::default(), out: false, find: Find::default(), test: 0, row: 0, card: 0, slide: Slide::default(), dark: false, born: 0.0, moved: 9.0, idle: 0.0, esc: None, hint: 9.0, way: 0 } } }
+impl Default for Nav { fn default() -> Nav { Nav { coin: false, page: Page::Player, wheel: 0, turn: 0.0, folder: 0, gone: None, inner: false, tabbed: None, look: Look::Ring, tab: 0, picks: std::array::from_fn(|t| tab_rows(t).start), song: 0, shelf: 0, dial: Dial::default(), out: false, find: Find::default(), test: 0, row: 0, card: 0, slide: Slide::default(), dark: false, born: 0.0, moved: 9.0, idle: 0.0, esc: None, hint: 9.0, way: 0 } } }
 impl Nav {
     /// The number of the picked setting.
     pub fn pick(&self) -> usize { self.picks[self.tab] }
@@ -133,9 +137,9 @@ impl Nav {
     /// A number that changes with everything a key can change here.
     pub fn print(&self) -> u64 {
         use std::hash::{Hash, Hasher}; let mut h = std::hash::DefaultHasher::new();
-        format!("{:?}", (self.page, self.folder, self.wheel, self.shelf, self.song, self.tab, self.look, self.test, self.dark, self.out, self.picks)).hash(&mut h); (self.row, self.card, self.dial.text(), self.dial.open(), self.find.on, self.find.pick, (self.hint == 0.0, self.esc.is_some(), self.tabbed.is_some())).hash(&mut h); h.finish()
+        format!("{:?}", (self.page, self.folder, self.wheel, self.shelf, self.song, self.tab, self.look, self.test, self.dark, (self.out, self.coin), self.picks)).hash(&mut h); (self.row, self.card, self.dial.text(), self.dial.open(), self.find.on, self.find.pick, (self.hint == 0.0, self.esc.is_some(), self.tabbed.is_some())).hash(&mut h); h.finish()
     }
-    pub fn go(&mut self, p: Page) { self.find = Find::default(); self.out = false; if self.page != p { self.page = p; self.moved = 9.0; self.dial = Dial::default(); } self.inner = false; self.turn = 0.0; self.gone = None; }
+    pub fn go(&mut self, p: Page) { self.coin = false; self.find = Find::default(); self.out = false; if self.page != p { self.page = p; self.moved = 9.0; self.dial = Dial::default(); } self.inner = false; self.turn = 0.0; self.gone = None; }
     /// One step back: to the menu if the page came from there, or else to the player.
     fn back(&mut self) { if self.inner { self.menu(); } else { self.go(Page::Player); } }
     /// The menu stands at the page that was open. From the player it is the main menu, where it was last.
@@ -197,7 +201,7 @@ impl Nav {
         let code = match code { 96 => ENTER, 33 => UP, 44 => LEFT, 45 => DOWN, 46 => RIGHT, 16 | 164 => SPACE, 17 | 165 => BACK, 18 | 163 => NEXT, 30 => MUTE, 31 => QUIET, 32 => LOUD, 22 => DARKER, 23 => BRIGHTER, 37 | 102 => HOME, 35 | 138 => HELP, c => c };
         self.idle = 0.0;
         // play, back, next and volume work in the dark; any other key only brings the light back
-        if self.dark { self.dark = false; if self.page != Page::Player || !matches!(code, SPACE | BACK | NEXT | UP | DOWN | MUTE | QUIET | LOUD) { return Do::Nothing; } }
+        if self.dark { self.dark = false; if matches!(raw, 25 | 49) || self.page != Page::Player || !matches!(code, SPACE | BACK | NEXT | UP | DOWN | MUTE | QUIET | LOUD) { return Do::Nothing; } }
         if self.typing() && !matches!(code, ESC | TAB) {
             match raw {
                 103 | 108 => { let (from, by) = (self.find.pick, if raw == 103 { -1 } else { 1 }); self.find.go(by); self.step(from, self.find.pick); }
@@ -289,6 +293,7 @@ impl Nav {
                 }
             }
             Page::Help => match code { ESC => { self.back(); return Do::Nothing; } ENTER => return Do::Intro, _ => {} },
+            Page::Credits => match code { ESC => { self.back(); return Do::Nothing; } ENTER => { if !held { self.coin = !self.coin; } return Do::Nothing; } _ => {} },
             Page::Menu => match code {
                 ESC | LEFT => { if !held { self.leave(); } return Do::Nothing; }
                 ENTER | RIGHT => {
@@ -309,7 +314,11 @@ impl Nav {
                 ESC => { self.hint = 0.0; return Do::Nothing; }
                 ENTER => return Do::Play,
                 // V does the same as B, its neighbour: a worn key must not cost the looks
+                47 | 48 if now.spins => return Do::Nothing,
                 47 | 48 => { let i = LOOKS.iter().position(|l| *l == self.look).unwrap_or(0); self.look = LOOKS[(i + 1) % 3]; self.dial = Dial::default(); return Do::Nothing; }
+                _ if raw == 25 => return if now.deck && now.mind.on().is_none() { Do::Dj } else { Do::Nothing },
+                _ if raw == 49 => return if held || now.mind.on().is_some() { Do::Nothing } else { Do::Preset },
+                34 => return if held { Do::Nothing } else { Do::Sleep },
                 19 if now.mind.on().is_none() => return Do::Repeat, 36 if now.mind.on().is_none() => return Do::Shuffle,
                 _ if tall => return Do::Volume(-way), _ if wide => return Do::Seek(way * 10),
                 _ => {}
@@ -338,7 +347,7 @@ impl Nav {
     }
 }
 /// Where a page lies around the player: songs left, settings right, ENDLESS below, the tests and the help above.
-fn place(p: Page) -> (i32, i32) { match p { Page::Menu | Page::Player => (0, 0), Page::Songs => (-1, 0), Page::Settings => (1, 0), Page::Endless => (0, 1), Page::Tests | Page::Help => (0, -1) } }
+fn place(p: Page) -> (i32, i32) { match p { Page::Menu | Page::Player => (0, 0), Page::Songs => (-1, 0), Page::Settings => (1, 0), Page::Endless => (0, 1), Page::Tests | Page::Help | Page::Credits => (0, -1) } }
 /// The way from one page to the next.
 pub fn way(from: Page, to: Page) -> (i32, i32) {
     // what the menu opens comes from the right, where its names are
