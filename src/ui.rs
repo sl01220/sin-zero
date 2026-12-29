@@ -30,10 +30,11 @@ fn named(c: &mut Canvas, i: Ink, x: i32, w: i32, key: &str, t: &str, on: bool) {
 }
 fn cap(c: &mut Canvas, k: &str, x: i32, y: i32) -> i32 { let w = F.j10.width(k) + 8; c.frame(x as f32, y as f32, w as f32, 16.0, 3.0, 1.0, TEXT); c.text(&F.j10, k, x + 4, y + 3, TEXT); x + w }
 /// Small keys with what they do, from the left and from the right.
-fn keys(c: &mut Canvas, y: i32, left: &[(&str, &str)], right: &[(&str, &str)]) {
-    let mut x = 8;
+fn keys(c: &mut Canvas, y: i32, left: &[(&str, &str)], right: &[(&str, &str)]) { keys_in(c, (8, 311), y, left, right); }
+fn keys_in(c: &mut Canvas, (from, to): (i32, i32), y: i32, left: &[(&str, &str)], right: &[(&str, &str)]) {
+    let mut x = from;
     for (k, t) in left { let e = cap(c, k, x, y); x = c.text(&F.j10, t, e + 4, y + 3, TEXT) + 12; }
-    let mut x = 311;
+    let mut x = to;
     for (k, t) in right { x -= F.j10.width(t); c.text(&F.j10, t, x, y + 3, TEXT); x -= F.j10.width(k) + 12; cap(c, k, x, y); x -= 12; }
 }
 /// The only grey: a setting that does nothing with what is on now. It keeps its value and its place, but Z and C don't change it.
@@ -103,6 +104,8 @@ const BOWL: (f32, f32, f32, f32) = (160.0, 76.0, 122.0, 68.0);
 /// The letters keep this far from the left edge, and end here on the right.
 const LEFT: i32 = 10;
 const RIGHT: i32 = 310;
+/// On a cover the bars stand at the edges, so the letters begin beside them.
+fn ends(l: Look) -> (i32, i32) { if l == Look::Cover { (20, 300) } else { (LEFT, RIGHT) } }
 /// In Lines the bars run from the middle to both sides: their row, half the gap between them, how long they get, and
 /// where the letters under them stand.
 const FLAT: (i32, i32, i32) = (145, 4, 146);
@@ -115,19 +118,21 @@ fn sides(v: &View) -> (i32, String, i32, i32, i32) {
     let s = if v.artist.is_empty() && !a.is_empty() && !v.dead { 15 } else { 0 };
     let lead = if !lines { 0 } else { 13 + if v.endless { 17 } else { spot_wide(v.count, v.count) } };
     // both in one size. If they don't fit, the longer one is cut first, and each keeps at least half; in Lines the name of the song is cut first
-    let (gap, all) = (14, RIGHT - LEFT); let room = all - gap - s - lead; let w = F.j10.width(&v.title);
+    let (gap, (from, to)) = (14, ends(v.look)); let all = to - from; let room = all - gap - s - lead; let w = F.j10.width(&v.title);
     let a = if v.dead { "NO SOUND" } else if v.endless && F.j10.width(a) + w > room { "never repeats" } else { a };
     let n = F.j10.width(a); let half = if lines { room * 3 / 5 } else { room / 2 };
     let (w, n) = if w + n <= room { (w, n) } else if n <= half { (room - n, n) } else if w <= room - half { (w, room - w) } else { (room - half, half) };
-    let b = F.j10.fit(a, n); let x = RIGHT - F.j10.width(&b); (w, b, x, s, x - s - 13 - spot_wide(v.number, v.count))
+    let b = F.j10.fit(a, n); let x = to - F.j10.width(&b); (w, b, x, s, x - s - 13 - spot_wide(v.number, v.count))
 }
 /// Name on the left, artist or folder on the right, on one line. In Lines the place in the list stands before the artist.
 fn headline(c: &mut Canvas, v: &View, base: i32) {
     let (w, b, x, s, at) = sides(v); let (y, lines) = (base - F.j10.cap, v.look == Look::Lines);
-    if v.dead { c.rect(x - 2, y - 2, F.j10.width(&b) + 3, F.j10.cap + 4, HOT); c.text(&F.j10, &b, x, y, BLACK); }
+    if v.dead { c.rect(x - 2, y - 2, F.j10.width(&b) + 3, F.j10.cap + 4, HOT);
+        // on a cover black is where the picture shows
+        c.text(&F.j10, &b, x, y, if v.look == Look::Cover { [1; 3] } else { BLACK }); }
     else { c.text(&F.j10, &b, x, y, v.accent); if s > 0 { folder(c, x - 15, y, v.accent); } }
     if lines { let x = x - s - 7; c.rect(x, y - 1, 1, F.j10.cap + 2, TEXT); if v.endless { endless(c, x - 23, y, v.accent); } else { spot(c, Some(v.number), v.count, at, y, v.accent); } }
-    c.text(&F.j10, &F.j10.fit(&v.title, w), LEFT, y, TEXT);
+    c.text(&F.j10, &F.j10.fit(&v.title, w), ends(v.look).0, y, TEXT);
 }
 /// The sign of ENDLESS.
 fn endless(c: &mut Canvas, x: i32, y: i32, k: Rgb) { for q in [4, 12] { c.arc((x + q) as f32, y as f32 + 5.0, 4.6, 2.0, 0.0, 360.0, H, k); } }
@@ -151,8 +156,8 @@ fn status(c: &mut Canvas, f: &Font, time: (u8, u8), p: Option<(u8, bool)>, run: 
     if on && run > 0 { let at = x + (w + 7) * run as i32 / RUN as i32 - 7; for i in at.max(x)..(at + 7).min(x + w) { if i < x + full { c.rect(i, y, 1, 3, TEXT); } else { c.rect(i, y + 1, 1, 1, TEXT); } } }
 }
 fn volume(c: &mut Canvas, v: &View, base: i32) {
-    if v.mute { c.right(&F.j15, "MUTE", RIGHT, base - F.j15.cap, v.accent); return; }
-    let x = RIGHT - spread(&F.j15, "000"); let t = v.volume.to_string(); count(c, &F.j15, &t, &"000"[..t.len().min(3)], x, base - F.j15.cap, TEXT); c.right(&F.j10, "VOL", x - 4, base - F.j10.cap, v.accent); }
+    let right = ends(v.look).1; if v.mute { c.right(&F.j15, "MUTE", right, base - F.j15.cap, v.accent); return; }
+    let x = right - spread(&F.j15, "000"); let t = v.volume.to_string(); count(c, &F.j15, &t, &"000"[..t.len().min(3)], x, base - F.j15.cap, TEXT); c.right(&F.j10, "VOL", x - 4, base - F.j10.cap, v.accent); }
 /// A bar under the disc, from the middle up to b (1: the top), t thick.
 fn bowl(c: &mut Canvas, side: f32, b: f32, t: f32) {
     if b <= 0.0 { return; }
@@ -183,13 +188,57 @@ fn ways(c: &mut Canvas, v: &View) {
         dotted(c, p, x + a, y + b, k(on)); if i == 0 && v.repeat == 2 { dotted(c, &ONE, x + 5, y + 3, v.accent); } c.text(&F.j10, t, x + 16, y + 1, DULL);
     }
 }
+/// The bars on a cover: how far from the edge, their first row, how long.
+const SIDE: (i32, i32, i32) = (5, 9, 152);
+/// In how many steps a light runs up the left one while a song loads.
+pub const RUNS: i32 = 18;
+/// How far the song is, 0 to 1; below 0: nobody knows.
+fn done(v: &View) -> f32 { if v.endless { if v.timer > 0 { v.left as f32 / 60.0 / v.timer as f32 } else { -1.0 } } else if v.length > 0 { v.secs as f32 / v.length as f32 } else { -1.0 } }
+/// The rows the bar for that fills on a cover.
+pub fn high(v: &View) -> i32 { let k = done(v); if k < 0.0 { 0 } else { (SIDE.2 as f32 * k.clamp(0.07, 1.0)).round() as i32 } }
+/// What of this can be seen on a cover, with its letters or without: as long as that is the same, nothing is drawn.
+pub fn still(v: &View, letters: bool) -> View {
+    let v = View { kick: false, run: 0, left: 0, loading: false, ..v.clone() }; if letters { return v; }
+    let secs = if v.playing { 0 } else { v.secs }; View { title: String::new(), artist: String::new(), folder: String::new(), number: 0, count: 0, repeat: 0, shuffle: false, preset: false, sleep: false, time: (0, 0), power: None, secs, ..v }
+}
+/// The time and how long the song is, in the lower corner; paused, its sign before them.
+fn passed(c: &mut Canvas, v: &View) {
+    let mut x = ends(v.look).0; if !v.playing { c.pause(x, LOW - 10, 10); x += 15; }
+    let form = form(if v.endless { v.secs } else { v.length.max(v.secs) }); let f = big(form, 56, &[&F.j15, &F.j10]); count(c, f, &clock(v.secs), form, x, LOW - f.cap, TEXT);
+    let end = if v.endless || v.length == 0 { return } else { clock(v.length) }; c.text(&F.j10, &end, x + spread(f, form) + 5, LOW - F.j10.cap, v.accent);
+}
+/// The letters on a cover, on black. They go after a while, so what has to stay is drawn by cover_bars.
+pub fn cover_text(c: &mut Canvas, v: &View) {
+    c.px.fill(BLACK); let (l, r) = ends(v.look); let a = v.accent;
+    if v.hint { keys_in(c, (l, r), 5, &[("ESC", "HOLD TO CLOSE")], &[]); } else if v.tip { keys_in(c, (l, r), 5, &[("B", "RING"), ("DEL", "PLAYLIST")], &[("TAB", "MENU")]); } else {
+        let mut x = l + if v.endless { endless(c, l, 8, a); 18 } else { spot(c, Some(v.number), v.count, l, 8, a); spot_wide(v.number, v.count) } + 11;
+        // only what is on, and white: lines this thin are lost in a colour
+        for (p, w, y, on) in [(&REPEAT[..], 13, 6, v.repeat > 0), (&SHUFFLE[..], 13, 7, v.shuffle), (&RECORD[..], 11, 6, v.dj == Some(true)), (&FADERS[..], 11, 6, v.preset), (&MOON[..], 11, 6, v.sleep)] {
+            if on && !(v.endless && y == 7) { dotted(c, p, x, y, TEXT); if w == 13 && y == 6 && v.repeat == 2 { dotted(c, &ONE, x + 5, y + 3, TEXT); } x += w + 7; }
+        }
+        status(c, &F.j10, v.time, v.power, 0, r - group(&F.j10), STATUS, a);
+    }
+    headline(c, v, 144); if v.playing { passed(c, v); } if !v.mute { volume(c, v, LOW); }
+}
+/// The bars at both sides of a cover, on black: the song on the left, the volume on the right. Paused and muted stand there too. run: 1 to RUNS while the song loads.
+pub fn cover_bars(c: &mut Canvas, v: &View, run: i32) {
+    c.px.fill(BLACK); let (x, y, h) = SIDE; let loud = if v.volume > 0 && !v.mute { (h as f32 * (v.volume.min(100) as f32 / 100.0).max(0.07)).round() as i32 } else { 0 };
+    for (x, n) in [(x, high(v)), (W - x - 6, loud)] {
+        c.rect(x + 2, y, 2, h, TEXT); if n == 0 { continue; }
+        // the layers part at the top, on black
+        c.rect(x, y + h - n, 6, n, BLACK); c.light(|c, k| c.rect(x, y + h - n + 3 * k, 6, n - 3 * k, TEXT));
+    }
+    if run > 0 { let at = y + h - (h + 24) * run / RUNS; let (a, b) = (at.max(y), (at + 24).min(y + h)); c.rect(x, a, 6, b - a, BLACK); c.light(|c, k| { let (a, b) = ((at + 3 * k).max(y), (at + 18 + 3 * k).min(y + h)); c.rect(x, a, 6, b - a, TEXT); }); }
+    if !v.playing { passed(c, v); } if v.mute { volume(c, v, LOW); }
+}
 /// Everything of the player but the ring, disc or lines themselves, on black. The two bars are the position on the
 /// left and the volume on the right.
 pub fn player(c: &mut Canvas, v: &View) {
     let a = v.accent;
+    if v.look == Look::Cover { let mut t = Canvas::new(); cover_text(&mut t, v); cover_bars(c, v, 0); return c.over(&t); }
     c.px.fill(BLACK);
     headline(c, v, if v.look == Look::Lines { 21 } else { BASE });
-    let k = if v.endless { if v.timer > 0 { v.left as f32 / 60.0 / v.timer as f32 } else { -1.0 } } else if v.length > 0 { v.secs as f32 / v.length as f32 } else { -1.0 };
+    let k = done(v);
     let t = clock(v.secs);
     // the size is chosen by the length of the song, not by the time now
     // endless music has no length: its time grows like the one of a song
@@ -197,8 +246,8 @@ pub fn player(c: &mut Canvas, v: &View) {
     let now = |c: &mut Canvas, f: &Font, x: i32, y: i32, d: i32| c.light(|c, k| count(c, f, &t, form, x + (k - 1) * d, y, TEXT));
     let end = if v.endless { String::new() } else if v.length > 0 { clock(v.length) } else if v.loading { String::new() } else { "-:--".into() };
     let place = |c: &mut Canvas, x: i32, y: i32| if v.endless { endless(c, x, y, a); } else { spot(c, Some(v.number), v.count, x, y, a); };
-    let (key, y) = (match v.look { Look::Lines => "RING", Look::Ring => "DISC", Look::Disc => "LINES" }, if v.look == Look::Lines { 151 } else { 5 });
-    if v.hint { keys(c, y, &[("ESC", "HOLD TO CLOSE")], &[]); } else if v.tip { keys(c, y, &[("B", key)], &[("TAB", "MENU")]); } else if v.look != Look::Lines { place(c, LEFT, 8); status(c, &F.j10, v.time, v.power, v.run, RIGHT - group(&F.j10), STATUS, a); }
+    let (key, y) = (match v.look { Look::Lines => "COVER", Look::Ring => "DISC", _ => "LINES" }, if v.look == Look::Lines { 151 } else { 5 });
+    if v.hint { keys(c, y, &[("ESC", "HOLD TO CLOSE")], &[]); } else if v.tip { keys(c, y, &[("B", key), ("DEL", "PLAYLIST")], &[("TAB", "MENU")]); } else if v.look != Look::Lines { place(c, LEFT, 8); status(c, &F.j10, v.time, v.power, v.run, RIGHT - group(&F.j10), STATUS, a); }
     if !v.endless { ways(c, v); }
     match v.look {
         Look::Ring => {
@@ -218,7 +267,7 @@ pub fn player(c: &mut Canvas, v: &View) {
             let f = big(form, 56, &[&F.j15, &F.j10]); now(c, f, LEFT, LOW - f.cap, 0); let x = c.text(&F.j10, &end, LEFT + spread(f, form) + 5, LOW - F.j10.cap, a);
             if !v.playing { c.pause(x + 5, LOW - 10, 10); }
         }
-        Look::Lines => {}
+        Look::Lines | Look::Cover => {}
     }
     // at the start the letters come in from both sides
     if v.grow < 1.0 { let w = (W as f32 / 2.0 * (1.3 * v.grow).min(1.0)) as usize; for r in c.px.chunks_exact_mut(W as usize) { r[w..W as usize - w].fill(BLACK); } }
@@ -229,6 +278,7 @@ pub fn player(c: &mut Canvas, v: &View) {
         Look::Ring => { arc(c, left, thin, 92.0, 1.4); let n = (91.0 * thin) as i32; c.rect(if left { 101 - n } else { 219 }, 147, n, 1, TEXT); }
         Look::Disc => bowl(c, if left { -1.0 } else { 1.0 }, thin, 1.4),
         Look::Lines => { let n = (FLAT.2 as f32 * thin) as i32; c.rect(if left { 160 - FLAT.1 - n } else { 160 + FLAT.1 }, FLAT.0, n, 1, TEXT); }
+        Look::Cover => {}
     } } }
     for (left, q) in [(true, k), (false, if v.volume > 0 && !v.mute { v.volume as f32 / 100.0 } else { -1.0 })] {
         if q < 0.0 { continue; }
@@ -238,6 +288,7 @@ pub fn player(c: &mut Canvas, v: &View) {
             Look::Ring => arc(c, left, u, 96.0, 6.0),
             Look::Disc => bowl(c, if left { -1.0 } else { 1.0 }, u, 6.0),
             Look::Lines => { let n = (FLAT.2 as f32 * u).round() as i32; c.rect(if left { 160 - FLAT.1 - n } else { 160 + FLAT.1 }, FLAT.0 - 3, n, 6, TEXT); }
+            Look::Cover => {}
         } } });
     }
 }
@@ -274,7 +325,7 @@ pub enum Sign { Light(i32), Volume(u32, bool) }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Where { Player(Look), Menu, Page }
 pub fn sign(c: &mut Canvas, i: Ink, s: Sign, on: Where) {
-    let (x, y) = match on { Where::Player(Look::Lines) => (96, 28), Where::Player(_) => (182, 3), Where::Menu => (182, 36), Where::Page => (96, 3) };
+    let (x, y) = match on { Where::Player(Look::Lines) => (96, 28), Where::Player(Look::Cover) => (170, 6), Where::Player(_) => (182, 3), Where::Menu => (182, 36), Where::Page => (96, 3) };
     if on == Where::Page { c.rect(0, 1, 320, 22, BLACK); } else { c.rect(x - 2, y - 2, 132, 22, BLACK); } boxed(c, x, y, 128, 18);
     let (k, m) = (x + 12, y + 9);
     let n = match s {
@@ -291,7 +342,7 @@ pub fn sign(c: &mut Canvas, i: Ink, s: Sign, on: Where) {
 pub struct Dial<'a> { pub text: &'a str, /** The song it points to. */ pub title: String, /** How many there are. */ pub count: usize, /** The last digit fitted none. */ pub no: bool, /** How far it is out, 0 to 1. */ pub out: f32 }
 const DIAL: (i32, i32) = (104, 60);
 /// Where it stands: on the player, and in a list of songs.
-pub fn under(v: &View) -> (i32, i32) { if v.look == Look::Lines { ((sides(v).4 - 8).min(314 - DIAL.0), 23) } else { (2, 23) } }
+pub fn under(v: &View) -> (i32, i32) { if v.look == Look::Lines { ((sides(v).4 - 8).min(314 - DIAL.0), 23) } else if v.look == Look::Cover { (18, 23) } else { (2, 23) } }
 pub const UNDER: (i32, i32) = (304 - DIAL.0, 20);
 /// A text in two lines, the second one cut.
 fn two(f: &Font, t: &str, w: i32) -> [String; 2] {
@@ -329,11 +380,12 @@ pub fn empty(c: &mut Canvas, i: Ink) {
 
 // ---------- the main menu
 
-/// A name on the wheel. A folder of songs has their number below its name, and a sign while one of them plays.
-pub struct Name { pub text: String, pub songs: Option<usize>, pub plays: bool }
+/// A name on the wheel. A folder of songs has their number below its name, and a sign while one of them plays. The word says
+/// what there are so many of: "song".
+pub struct Name { pub text: String, pub songs: Option<(usize, &'static str)>, pub plays: bool }
 /// What the wheel shows: its names, the picked one, how far the wheel still is from standing (in names), and how far
 /// the letters have come in, 0 to 1. Folder: the name of the folder they are in, empty in the main menu.
-pub struct Menu { pub names: Vec<Name>, pub pick: usize, pub turn: f32, pub come: f32, pub folder: &'static str,
+pub struct Menu { pub names: Vec<Name>, pub pick: usize, pub turn: f32, pub come: f32, pub folder: &'static str, /** Keys for the picked name, in three rows. */ pub keys: &'static [(&'static str, &'static str)],
     /// The names that are just leaving and the one that was picked, which way (1: into a folder), and for how long, in seconds.
     pub gone: Option<(Vec<Name>, usize, i32, f32)>,
     pub time: (u8, u8), pub power: Option<(u8, bool)>, pub run: u8 }
@@ -358,7 +410,7 @@ pub fn menu(c: &mut Canvas, i: Ink, m: &Menu) {
     // the clock and the name of the folder stay in front of what comes by
     let x = RIGHT - group(&F.j10); if m.gone.is_some() { c.rect(x - 5, 0, W - x + 5, 25, BLACK); let w = F.j10.width(m.folder); if w > 0 { c.rect(RIGHT - w - 5, 151, W, 19, BLACK); } }
     status(c, &F.j10, m.time, m.power, m.run, x, STATUS, i.accent); c.right(&F.j10, m.folder, RIGHT, 155, TEXT);
-    if m.gone.is_none() && m.names.iter().any(|n| n.songs.is_some()) { let x = RIGHT - F.j10.width("G find"); let e = c.text(&F.j10, "G", x, 142, TEXT); c.text(&F.j10, "find", e + 5, 142, i.accent); }
+    if m.gone.is_none() { for (n, (k, t)) in m.keys.iter().enumerate().filter(|e| !e.1.0.is_empty()) { let (y, w) = (116 + n as i32 * 13, F.j10.width(t)); c.text(&F.j10, t, RIGHT - w, y, i.accent); c.right(&F.j10, k, RIGHT - w - 5, y, TEXT); } }
 }
 /// The sign of what plays, standing on y.
 fn bars(c: &mut Canvas, x: i32, y: i32) { for (j, h) in [(0, 5), (3, 9), (6, 7)] { c.rect(x + j, y - h, 2, h, LIT); } }
@@ -372,10 +424,10 @@ fn names(c: &mut Canvas, i: Ink, all: &[Name], pick: usize, turn: f32, off: &dyn
         let put = |c: &mut Canvas, late: f32, lag: f32, h: Rgb| {
             let a = ((k as f32 + turn * late) * TURN).to_radians(); if a.abs() > 1.1 { return; }
             let (x, y) = ((HUB.0.0 + REACH * a.cos()).round() as i32 + off(lag).round() as i32, (HUB.0.1 + REACH * a.sin()).round() as i32); if x > W { return; }
-            let Some(n) = name.songs else { c.text(f, &name.text, x, y - f.cap / 2, h); return; };
+            let Some((n, word)) = name.songs else { c.text(f, &name.text, x, y - f.cap / 2, h); return; };
             // a long name ends at the edge, the ones above and below before the clock and the name of the menu
             let y = y - f.cap / 2 - 6; let room = if on { RIGHT - 113 } else { 148 }; let f = if f.width(&name.text) <= room { f } else if on { &F.j15 } else { &F.j10 }; c.text(f, &f.fit(&name.text, room), x, y, h);
-            let below = y + f.cap + 5; let e = c.text(&F.j10, &if n == 1 { "1 song".into() } else { format!("{n} songs") }, x + 1, below, if h == i.accent { TEXT } else { h });
+            let below = y + f.cap + 5; let e = c.text(&F.j10, &format!("{n} {word}{}", if n == 1 { "" } else { "s" }), x + 1, below, if h == i.accent { TEXT } else { h });
             if name.plays { bars(c, e + 7, below + F.j10.cap); }
         };
         // while it turns or slides, the layers of the white ones follow each other: red first
@@ -388,7 +440,12 @@ fn names(c: &mut Canvas, i: Ink, all: &[Name], pick: usize, turn: f32, off: &dyn
 /// The picked song has its artist, or its folder, on a second line. Shelf: the open folder, empty for all songs. Tops: the
 /// folder of each row, for the results of a search in all songs.
 pub struct Songs<'a> { pub sort: &'a str, pub rows: &'a [(String, String)], pub pick: usize, pub playing: Option<usize>, pub checked: usize, pub artist: &'a str, pub folder: &'a str,
-    pub shelf: &'a str, pub find: Option<&'a crate::find::Find>, /** The row that leads back to the folders is picked. */ pub out: bool, pub tops: &'a dyn Fn(usize) -> String }
+    pub shelf: &'a str, pub find: Option<&'a crate::find::Find>, /** The row that leads back to the folders is picked. */ pub out: bool, pub tops: &'a dyn Fn(usize) -> String, pub kind: Kind<'a>, /** What just happened, in the place of the title. */ pub said: Option<&'a str> }
+/// Whose songs they are: those of a folder, of a playlist, or all of them to be added to a playlist, with its name and whether a row is in it.
+#[derive(Clone, Copy)]
+pub enum Kind<'a> { Folder, List, Adding(&'a str, &'a dyn Fn(usize) -> bool) }
+/// A box, with a hook in it for what is in a playlist.
+fn hook(c: &mut Canvas, x: i32, y: i32, on: bool) { c.frame(x as f32, y as f32, 11.0, 11.0, 2.0, 1.0, TEXT); if on { for (j, k) in [(2, 5), (3, 6), (4, 7), (5, 6), (6, 5), (7, 4), (8, 3)] { c.rect(x + j, y + k - 1, 1, 2, LIT); } } }
 /// The two points of the row that leads one folder up.
 fn dots(c: &mut Canvas, x: i32, y: i32, d: i32) { for k in 0..2 { c.rect(x + k * (d + 4), y, d, d, TEXT); } }
 pub fn songs(c: &mut Canvas, i: Ink, s: &Songs) {
@@ -400,14 +457,20 @@ pub fn songs(c: &mut Canvas, i: Ink, s: &Songs) {
         let t = if n == 0 { "0 of 0".into() } else { format!("{} of {n}", pick + 1) }; c.right(&F.t14, &t, 302, 5, i.accent);
         let mut w = f.words.as_str(); while F.t14.width(w) > 176 { w = &w[1..]; }
         let x = c.text(&F.t14, w, 26, 5, TEXT) + 1 + if w.ends_with(' ') { 0 } else { 1 }; c.rect(x, 3, 2, 15, LIT);
+        if let Kind::Adding(to, _) = s.kind && w.is_empty() { let e = c.text(&F.j10, "type to find, for", x + 7, 6, TEXT) + 5; c.text(&F.j10, &F.j10.fit(to, 302 - F.t14.width(&t) - 10 - e), e, 6, i.accent); }
         if n == 0 { c.mid(&F.t16, "no songs found", 160.0, 74, TEXT); let w = F.j10.width("ESC back"); let x = c.text(&F.j10, "ESC", 160 - w / 2, 98, TEXT); c.text(&F.j10, "back", x + 5, 98, i.accent); return; }
     } else {
         // from the right: the place in fixed cells, the order between its keys in the room of the longest name, and the folder in what is left
         let busy = s.checked < s.rows.len(); let name = if busy { "CHECKING".into() } else if s.shelf.is_empty() { "ALL SONGS".into() } else { F.clean(s.shelf).to_uppercase() };
         let x = 302 - spot_wide(n, n); spot(c, if busy { Some(s.checked) } else { (!s.out).then_some(pick + 1) }, n, x, 5, if busy { LIT } else { TEXT });
         let w = F.j10.width("Most dynamic"); let x = x - 12 - (w + F.j10.width("ZC") + 28); let e = cap(c, "Z", x, 2) + 6; c.text(&F.j10, s.sort, e + (w - F.j10.width(s.sort)) / 2, 5, TEXT); cap(c, "C", e + w + 6, 2);
+        // the key that adds songs to a playlist stands before the order
+        let x = if matches!(s.kind, Kind::List) { let x = x - 12 - (F.j10.width("B") + 12 + F.j10.width("add")); let e = cap(c, "B", x, 2); c.text(&F.j10, "add", e + 4, 5, i.accent); x + 8 } else { x };
         c.text(&F.j10, &F.j10.fit(&name, x - 20), 8, 5, if busy { LIT } else { i.accent });
     }
+    if let Some(t) = s.said { c.rect(0, 0, W, 20, BLACK); boxed(c, 4, 1, 300, 18); c.mid(&F.j10, &F.j10.fit(t, 286), 154.0, 6, i.accent); }
+    let up = if matches!(s.kind, Kind::List) { "back to the playlists" } else { "back to the folders" };
+    if s.rows.is_empty() && s.find.is_none() { c.mid(&F.t16, "no songs in it", 154.0, 84, TEXT); for (k, (a, b)) in [("B", "add songs"), ("ENTER", "on the player adds the one that plays")].iter().enumerate() { let y = 114 + 16 * k as i32; let e = c.text(&F.j10, a, 154 - (F.j10.width(a) + 5 + F.j10.width(b)) / 2, y, TEXT); c.text(&F.j10, b, e + 5, y, i.accent); } }
     // above the songs, but not above what the search found, stands the way back to the folders
     let o = s.find.is_none() as usize; let (n, pick) = (n + o, if s.out { 0 } else { pick + o });
     let (first, mut y) = (pick.saturating_sub(2).min(n.saturating_sub(5)), 21);
@@ -415,29 +478,68 @@ pub fn songs(c: &mut Canvas, i: Ink, s: &Songs) {
     let far = s.find.is_some() && s.shelf.is_empty();
     for k in first..n.min(first + 5) {
         if k < o {
-            if s.out { let (g, d) = i.glide(8); rim(c, 4, y + 2 + g, 300, 43, 5.0, 0.0, d); dots(c, 13, y + 17, 3); c.text(&F.t14, "back to the folders", 12, y + 27, i.accent); c.right(&F.t14, "ENTER", 296, y + 27, TEXT); y += 47; }
-            else { dots(c, 9, y + 14, 2); c.text(&F.t14, "back to the folders", 26, y + 6, i.accent); y += 24; }
+            if s.out { let (g, d) = i.glide(8); rim(c, 4, y + 2 + g, 300, 43, 5.0, 0.0, d); dots(c, 13, y + 17, 3); c.text(&F.t14, up, 12, y + 27, i.accent); c.right(&F.t14, "ENTER", 296, y + 27, TEXT); y += 47; }
+            else { dots(c, 9, y + 14, 2); c.text(&F.t14, up, 26, y + 6, i.accent); y += 24; }
             continue;
         }
         let place = hits.map_or(k - o, |(h, _)| h[k] as usize); let (name, value) = &s.rows[place]; let name = F.clean(name);
         let top = if far { F.j10.fit(&F.clean(&(s.tops)(place)), 96) } else { String::new() }; let value = if far { "" } else { value.as_str() };
+        // while songs are added, a box in front says whether a song is in the playlist
+        let has = if let Kind::Adding(_, f) = s.kind { Some(f(place)) } else { None }; let l = if has.is_some() { 18 } else { 0 };
         if k == pick {
-            let (g, d) = i.glide(8); rim(c, 4, y + 2 + g, 300, 43, 5.0, 0.0, d);
+            let (g, d) = i.glide(8); rim(c, 4, y + 2 + g, 300, 43, 5.0, 0.0, d); if let Some(on) = has { hook(c, 12, y + 9, on); }
             let w = if far { c.right(&F.j10, &top, 296, y + 10, i.accent); F.j10.width(&top) } else if value.is_empty() { -8 } else { F.t16.width(value) };
-            c.right(&F.t16, value, 296, y + 9, TEXT); c.text(&F.t16, &F.t16.fit(&name, 276 - w), 12, y + 9, TEXT);
-            let q = 296 - F.t14.width("ENTER play"); c.text(&F.t14, "ENTER play", q, y + 27, TEXT);
+            c.right(&F.t16, value, 296, y + 9, TEXT); c.text(&F.t16, &F.t16.fit(&name, 276 - w - l), 12 + l, y + 9, TEXT);
+            let does = match has { None => "ENTER play", Some(false) => "ENTER add", Some(true) => "ENTER take out" }; let q = 296 - F.t14.width(does); c.text(&F.t14, does, q, y + 27, TEXT);
             let (b, x) = if s.artist.is_empty() { folder(c, 12, y + 27, i.accent); (s.folder, 16) } else { (s.artist, 0) };
             c.text(&F.t14, &F.t14.fit(b, q - 22 - x), 12 + x, y + 27, i.accent);
             y += 47;
         } else {
             let w = if far { c.right(&F.j10, &top, 302, y + 7, i.accent); F.j10.width(&top) } else if value.is_empty() { -8 } else { F.t14.width(value) };
             c.right(&F.t14, value, 302, y + 6, TEXT);
-            let x = if s.playing == Some(place) { bars(c, 9, y + 16); 22 } else { 8 };
+            let x = if let Some(on) = has { hook(c, 9, y + 6, on); 26 } else if s.playing == Some(place) { bars(c, 9, y + 16); 22 } else { 8 };
             c.text(&F.t14, &F.t14.fit(&name, 292 - x - w), x, y + 6, TEXT);
             y += 24;
         }
     }
     c.rect(313, 24, 1, 142, TEXT); c.rr(311.0, 24.0 + 128.0 * pick as f32 / n.saturating_sub(1).max(1) as f32, 5.0, 14.0, 2.0, LIT);
+}
+
+// ---------- playlists
+
+/// The name of a playlist while it is typed. For: the song that goes into it at once, or empty. Wrong: why it can't be taken, or empty.
+pub struct Naming<'a> { pub words: &'a str, pub song: &'a str, pub rename: bool, pub wrong: &'a str }
+pub fn naming(c: &mut Canvas, i: Ink, n: &Naming) {
+    title(c, i, if n.rename { "RENAME PLAYLIST" } else { "NEW PLAYLIST" }, &[("ESC", "cancel"), ("ENTER", if n.rename { "save" } else { "make" })]);
+    // as it will stand in the menu, in the largest letters in which all of it can be seen
+    let t = n.words.to_uppercase(); let (f, mut w) = (if F.j20.width(&t) < 288 { &F.j20 } else { &F.j15 }, t.as_str()); while f.width(w) > 288 { w = &w[w.chars().next().map_or(0, char::len_utf8)..]; }
+    boxed(c, 8, 52, 304, 34); let e = c.text(f, w, 16, 69 - f.cap / 2, TEXT); let e = if w.ends_with(' ') { 16 + f.width(&format!("{w}I")) - f.width("I") } else { e }; c.rect(e + if w.is_empty() { 0 } else { 3 }, 59, 2, 20, LIT);
+    let k = format!("{} of {}", n.words.chars().count(), crate::lists::LONG); c.right(&F.j10, &k, 311, 92, i.accent);
+    c.text(&F.j10, if n.words.is_empty() && n.wrong.is_empty() { "type a name" } else { n.wrong }, 9, 92, if n.wrong.is_empty() { TEXT } else { LIT });
+    if !n.song.is_empty() { let e = c.text(&F.j10, "gets the song", 9, 152, i.accent) + 6; c.text(&F.j10, &F.j10.fit(n.song, 311 - e), e, 152, TEXT); }
+}
+/// The window over the player that puts the song into playlists. Lists: name, how many songs, and whether this one is in it.
+pub struct Window<'a> { pub song: &'a str, pub lists: &'a [(String, usize, bool)], pub pick: usize, pub said: Option<&'a str> }
+pub fn window(c: &mut Canvas, i: Ink, w: &Window) {
+    let (x, y, wide, high) = (36, 9, 248, 152); c.rect(x - 4, 0, wide + 8, H, BLACK); c.frame(x as f32, y as f32, wide as f32, high as f32, 5.0, 2.0, TEXT);
+    let (l, r) = (x + 10, x + wide - 10); c.text(&F.j10, "ADD TO PLAYLIST", l, y + 8, i.accent); if w.pick < w.lists.len() { c.right(&F.j10, &format!("{} of {}", w.pick + 1, w.lists.len()), r, y + 8, i.accent); }
+    c.text(&F.t14, &F.t14.fit(w.song, r - l), l, y + 23, TEXT); c.rect(x + 2, y + 40, wide - 4, 1, TEXT);
+    let n = w.lists.len() + 1; let first = w.pick.saturating_sub(1).min(n.saturating_sub(4));
+    for k in first..n.min(first + 4) {
+        let y = y + 43 + (k - first) as i32 * 22; if k == w.pick { let (g, d) = i.glide(6); rim(c, x + 5, y + g, wide - 10, 22, 5.0, 0.0, d); }
+        if let Some((name, songs, on)) = w.lists.get(k) { hook(c, l + 2, y + 5, *on); let t = songs.to_string(); c.right(&F.t14, &t, r - 4, y + 6, if *on { LIT } else { TEXT }); c.text(&F.t14, &F.t14.fit(name, r - l - 34 - F.t14.width(&t)), l + 20, y + 6, TEXT); }
+        else { c.rect(l + 3, y + 10, 9, 1, i.accent); c.rect(l + 7, y + 6, 1, 9, i.accent); c.text(&F.t14, "NEW PLAYLIST", l + 20, y + 6, i.accent); }
+    }
+    let y = y + high - 15;
+    if let Some(t) = w.said { c.mid(&F.j10, &F.j10.fit(t, r - l), (x + wide / 2) as f32, y, LIT); return; }
+    let does = match w.lists.get(w.pick) { None => "new", Some(l) if l.2 => "take out", _ => "add" }; let e = c.text(&F.j10, "ENTER", l, y, TEXT); c.text(&F.j10, does, e + 5, y, i.accent);
+    c.right(&F.j10, "close", r, y, i.accent); c.right(&F.j10, "ESC", r - F.j10.width("close") - 5, y, TEXT);
+}
+/// Before a playlist goes.
+pub fn question(c: &mut Canvas, i: Ink, name: &str) {
+    let (x, y, w, h) = (36, 36, 248, 74); c.rr((x - 3) as f32, (y - 3) as f32, (w + 6) as f32, (h + 6) as f32, 7.0, BLACK); c.frame(x as f32, y as f32, w as f32, h as f32, 5.0, 2.0, TEXT);
+    c.mid(&F.j15, &F.j15.fit(&format!("DELETE {name}?"), w - 20), 160.0, y + 10, TEXT); c.mid(&F.j10, "its songs stay on the card", 160.0, y + 31, i.accent);
+    let e = c.text(&F.j10, "DEL", x + 12, y + 53, TEXT); c.text(&F.j10, "again = yes", e + 5, y + 53, i.accent); let r = x + w - 12; c.right(&F.j10, "keep it", r, y + 53, i.accent); c.right(&F.j10, "ESC", r - F.j10.width("keep it") - 5, y + 53, TEXT);
 }
 
 // ---------- settings
@@ -663,7 +765,7 @@ pub fn mind(c: &mut Canvas, i: Ink, m: &crate::mind::Mix, pick: usize, slide: &S
 
 /// All keys, in groups.
 const HELP: [[&[(&str, &str)]; 3]; 2] = [
-    [&[("MUSIC", ""), ("Q", "play, pause"), ("W  E", "back, next"), ("Z  C", "10 seconds"), ("0 - 9", "song number"), ("R  J", "repeat, shuffle"), ("P  N", "DJ, presets")], &[("SOUND", ""), ("S D A", "volume, mute")], &[("LISTS", ""), ("F Z X C", "move, change"), ("ENTER", "choose")]],
+    [&[("MUSIC", ""), ("Q  W E", "play, back, next"), ("DEL", "add to playlist"), ("Z  C", "10 seconds"), ("0 - 9", "song number"), ("R  J", "repeat, shuffle"), ("P  N", "DJ, presets")], &[("SOUND", ""), ("S D A", "volume, mute")], &[("LISTS", ""), ("F Z X C", "move, change"), ("ENTER", "choose")]],
     [&[("SCREEN", ""), ("B  V", "next look"), ("U  I", "darker, brighter"), ("O", "off"), ("G", "sleep timer")], &[("PAGES", ""), ("TAB", "main menu"), ("L", "songs, G: find"), ("M  Y", "endless, youtube"), ("T", "sound tests"), ("K", "player"), ("ESC", "back, hold: close")], &[]]];
 pub fn help(c: &mut Canvas, i: Ink) {
     title(c, i, "KEYS", &[("H", "close"), ("ENTER", "intro")]);

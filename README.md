@@ -8,7 +8,8 @@ A music player for the M5Stack CardputerZero, with 3D sound for headphones and e
 
 ## What it does
 
-- **Plays your music** from `~/Music`, sorted into your folders, with search. Every song is rated for sound quality and for how well it suits 3D.
+- **Plays your music** from `~/Music`, sorted into your folders, with search, and in playlists of your own. Every song is rated for sound quality and for how well it suits 3D.
+- **Playlists:** Del on the player puts the song into a playlist. They are in the menu under SONGS, PLAYLISTS, and lie as `.m3u8` files in `~/.local/share/sin-zero/playlists`, so your own can be put there too: UTF-8, one song per line, its path below `~/Music`.
 - **Plays:** MP3, M4A, AAC, FLAC, ALAC, WAV, AIFF, OGG, OPUS, WMA, APE, WavPack, TTA, Musepack, DSD (DSF, DFF), AC3, M4B, MKA, WebM, and MP4 without a picture.
 - **Remembers:** the last song waits at the place where you left it. Q or Space goes on.
 - **3D sound:** songs sound as if speakers stood around you in a room, or as if the music walked around you. For headphones.
@@ -25,13 +26,15 @@ A music player for the M5Stack CardputerZero, with 3D sound for headphones and e
 
 ## Looks
 
-Press B while a song plays: ring, disc or lines.
+Press B while a song plays: ring, disc, lines, or the cover of the song. The cover fills the screen, with the song's place on the left and the volume on the right. It comes from the song itself or from cover.jpg, folder.jpg or front.jpg (or .png) beside it; a song without one gets a drawn picture.
 
 ![Ring, disc and lines moving to the music](docs/looks.gif)
 
 | Ring | Disc | Lines |
 |---|---|---|
 | ![Ring](docs/ring.png) | ![Disc](docs/disc.png) | ![Lines](docs/lines.png) |
+| **Album art** | **Playlists** | |
+| ![The cover of a song over the whole screen](docs/cover.png) | ![Playlists in the menu](docs/playlists.png) | |
 
 ## DJ
 
@@ -59,6 +62,7 @@ Press P, then turn the device.
 |---|---|
 | Q | play, pause |
 | W, E | song before, next song |
+| Del | on the player: add the song to a playlist, or take it out |
 | Z, C | 10 seconds back, forward |
 | S, D, A | quieter, louder, mute |
 | 0 to 9 | type the number of a song in its folder, Enter goes there at once |
@@ -69,6 +73,9 @@ Press P, then turn the device.
 | G | sleep timer: 15, 30, 60 minutes, off |
 | Tab | menu |
 | L, G | songs, search in the songs |
+| B | in a playlist: add songs, Enter for each one |
+| Del, twice | in a playlist: take the song out; on the name of a playlist in the menu: delete it, the songs stay |
+| R | on the name of a playlist in the menu: another name |
 | M | ENDLESS |
 | Y | YouTube: search and play |
 | B or V | next look |

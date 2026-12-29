@@ -6,7 +6,7 @@ pub const W: usize = 320;
 pub const H: usize = 170;
 pub type Rgb = [u8; 3];
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Look { Lines, Ring, Disc }
+pub enum Look { Lines, Ring, Disc, /** The cover of the song, which is no spectrum: cover.rs in the app draws it, and here it is black. */ Cover }
 pub const LOOKS: [Look; 3] = [Look::Lines, Look::Ring, Look::Disc];
 
 /// Red, green and blue: every look is the same picture three times, a moment apart. Where all three meet
@@ -124,7 +124,7 @@ impl Looks {
     pub fn draw(&self, px: &mut [Rgb], look: Look, s: &Spectrum) {
         assert!(px.len() == W * H);
         px.fill([0; 3]);
-        match look { Look::Lines => self.lines(px, s), Look::Disc => self.disc(px, s), Look::Ring => return self.ring(px) }
+        match look { Look::Lines => self.lines(px, s), Look::Disc => self.disc(px, s), Look::Ring => return self.ring(px), Look::Cover => return }
         // no grey: where all three layers meet it is white, and a faint trace of all three is nothing
         for p in px.iter_mut() { let m = p[0].min(p[1]).min(p[2]); if m >= 120 { *p = [255; 3]; } else if m > 0 { *p = p.map(|v| v - m); } }
     }

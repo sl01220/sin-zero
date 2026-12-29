@@ -9,6 +9,8 @@ const QUIET: u64 = 150_000;
 /// A battery that dies would leave the radios off at the next start: below this they are on.
 const LOW: u8 = 10;
 const BT: u8 = 2;
+/// By then the system has written down the state of a radio.
+const KEPT: Duration = Duration::from_millis(300);
 #[derive(Clone, PartialEq, Debug)]
 struct Radio { id: u32, kind: u8, name: String }
 pub struct Radios { sys: String, net: String, dev: String, mark: PathBuf, homes: fn() -> Vec<(Vec<u8>, String)>, off: Vec<Radio>, guard: Option<Child>, seen: Option<(Instant, u64)> }
@@ -63,7 +65,8 @@ impl Radios {
         // first who brings them back, then off
         let Some(g) = guard(&self.dev, &self.mark, &all) else { return };
         if let Some(mut old) = self.guard.replace(g) { let _ = old.kill(); let _ = old.wait(); }
-        let _ = std::fs::write(&self.mark, all.iter().map(|r| format!("{} ", r.kind)).collect::<String>());
+        // on the card before anything is off: the system keeps the state of its radios too, and the power may go at any moment
+        let _ = std::fs::File::create(&self.mark).and_then(|mut f| { f.write_all(all.iter().map(|r| format!("{} ", r.kind)).collect::<String>().as_bytes())?; f.sync_all() });
         for r in &more { if tell(&self.dev, r, true) { eprintln!("radio {} off", r.name); } }
         self.off = all;
     }
@@ -73,7 +76,8 @@ impl Radios {
         let work = move || {
             for r in &off { tell(&dev, r, false); }
             eprintln!("radios on: {}", off.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(" "));
-            let _ = std::fs::remove_file(mark);
+            // the system writes down that they are on; only then the mark may go, or a power cut now would leave them off
+            std::thread::sleep(KEPT); let _ = std::fs::remove_file(mark);
             if let Some(mut g) = g { let _ = g.kill(); let _ = g.wait(); }
         };
         if aside { std::thread::spawn(work); } else { work(); }
@@ -84,7 +88,7 @@ impl Drop for Radios { fn drop(&mut self) { if !self.off.is_empty() { self.on(fa
 fn guard(dev: &str, mark: &std::path::Path, all: &[Radio]) -> Option<Child> {
     use std::os::unix::process::CommandExt;
     let say = all.iter().map(|r| order(r, false).iter().map(|b| format!("\\{b:03o}")).collect::<String>());
-    Command::new("sh").args(["-c", r#"trap '' TERM INT HUP; read -r x; d="$1"; m="$2"; shift 2; for o; do printf "$o" >> "$d"; done; rm -f "$m""#, "radio", dev]).arg(mark).args(say)
+    Command::new("sh").args(["-c", r#"trap '' TERM INT HUP; read -r x; d="$1"; m="$2"; shift 2; for o; do printf "$o" >> "$d"; done; sleep 0.3; rm -f "$m""#, "radio", dev]).arg(mark).args(say)
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().ok()
 }
 /// Local address, local port and state of a line of /proc/net/tcp.

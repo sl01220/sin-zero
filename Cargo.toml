@@ -1,12 +1,13 @@
 [package]
 name = "sin-zero"
-version = "0.8.1"
+version = "0.10.3"
 edition = "2024"
 publish = false
 
 
 [dependencies]
 libc = "0.2"
+zune-jpeg = "0.4"
 
 [profile.release]
 opt-level = 3

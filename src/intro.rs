@@ -177,7 +177,7 @@ impl Intro {
     }
     /// Between the ring, 0, and a look, 1.
     fn morph(&mut self, l: looks::Look, k: f32, px: &mut [Rgb]) {
-        px.fill([0; 3]); let look = match l { looks::Look::Ring => Look::Ring, looks::Look::Disc => Look::Disc, looks::Look::Lines => Look::Lines };
+        px.fill([0; 3]); let look = match l { looks::Look::Ring => Look::Ring, looks::Look::Disc => Look::Disc, looks::Look::Lines => Look::Lines, looks::Look::Cover => Look::Ring };
         self.pen.draw(1.69 + 0.288 * k, &Load { ready_at: Some(1.57), progress: None, look }, px);
     }
 
@@ -281,15 +281,15 @@ impl Intro {
     fn songs(&mut self, u: f32, m: &Spectrum, dt: f32, c: &mut Canvas) {
         if u < PAGE {
             let (n, turn) = TURNS.iter().fold((0, 0.0), |a, s| if u >= *s { (a.0 + 1, 1.0 - out(span(u, *s, s + 0.2))) } else { a });
-            let names = self.shelves.iter().map(|e| ui::Name { text: e.0.to_uppercase(), songs: Some(e.1), plays: false }).collect();
-            ui::menu(c, self.ink, &ui::Menu { names, pick: n, turn, come: 1.0, folder: "", gone: None, time: (0, 0), power: None, run: 0 });
+            let names = self.shelves.iter().map(|e| ui::Name { text: e.0.to_uppercase(), songs: Some((e.1, "song")), plays: false }).collect();
+            ui::menu(c, self.ink, &ui::Menu { keys: &[("", ""), ("", ""), ("G", "find")], names, pick: n, turn, come: 1.0, folder: "", gone: None, time: (0, 0), power: None, run: 0 });
             c.rect(W - 90, 0, 90, 25, [0; 3]); c.rect(90, 151, W, H, [0; 3]); lift(c, 10);
             self.looks.update(m, dt); self.looks.ring_at(&mut c.px, (ui::HUB.0.0, ui::HUB.0.1 - 10.0), ui::HUB.1); c.rect(0, FLOOR, W, H - FLOOR, [0; 3]); return;
         }
         let want = if u < TYPE.0 { 0 } else { (((u - TYPE.0) / TYPE.1) as usize + 1).min(TYPED.len()) };
         while self.typed > want { self.typed -= 1; self.find.key(None, 0); }
         while self.typed < want { self.find.key(TYPED[self.typed..].chars().next(), 0); self.typed += 1; }
-        ui::songs(c, self.ink, &ui::Songs { out: false, sort: "Title", rows: &self.rows, pick: 0, playing: None, checked: self.rows.len(), artist: "", folder: self.find.at().map_or("", |i| self.tops[i]), shelf: "", find: Some(&self.find), tops: &|i| self.tops[i].into() });
+        ui::songs(c, self.ink, &ui::Songs { kind: ui::Kind::Folder, said: None, out: false, sort: "Title", rows: &self.rows, pick: 0, playing: None, checked: self.rows.len(), artist: "", folder: self.find.at().map_or("", |i| self.tops[i]), shelf: "", find: Some(&self.find), tops: &|i| self.tops[i].into() });
         c.rect(0, FLOOR, W, H - FLOOR, [0; 3]);
     }
 

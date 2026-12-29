@@ -58,9 +58,10 @@ impl Find {
 }
 
 /// The folders of the songs: a name and how many, all songs first, then the largest first. A song belongs to the folder right
-/// in the music folder, however deep it lies; one that lies in none is only among all songs.
+/// in the music folder, however deep it lies; one that lies in none is only among all songs. The playlists are further
+/// shelves behind the folders. Their names begin with a slash, so that a folder of the same name is never meant.
 #[derive(Default)]
-pub struct Shelves { pub list: Vec<(String, usize)>, of: Vec<usize>, /** Where the music plays from: next and back stay in it. */ pub from: usize }
+pub struct Shelves { pub list: Vec<(String, usize)>, of: Vec<usize>, /** Where the music plays from: next and back stay in it. */ pub from: usize, /** The playlists: name and songs, as they were added. */ pub lists: Vec<(String, Vec<u32>)>, bad: Vec<String> }
 impl Shelves {
     /// The top folder of a song, from its path in the music folder.
     pub fn top(path: &str) -> &str { path.split_once('/').map_or("", |p| p.0) }
@@ -68,16 +69,37 @@ impl Shelves {
         let mut n = std::collections::BTreeMap::<&str, usize>::new(); for t in tops.iter().filter(|t| !t.is_empty()) { *n.entry(t).or_default() += 1; }
         let mut v: Vec<(&str, usize)> = n.into_iter().collect(); v.sort_by_key(|e| std::cmp::Reverse(e.1));
         let of = tops.iter().map(|t| v.iter().position(|e| e.0 == *t).map_or(0, |i| i + 1)).collect();
-        let mut s = Shelves { list: std::iter::once(("All songs".into(), tops.len())).chain(v.into_iter().map(|e| (e.0.to_string(), e.1))).collect(), of, from: 0 };
+        let mut s = Shelves { list: std::iter::once(("All songs".into(), tops.len())).chain(v.into_iter().map(|e| (e.0.to_string(), e.1))).collect(), of, from: 0, lists: vec![], bad: vec![] };
         s.from = s.named(from); s
+    }
+    /// With the playlists. Bad: names that no new one may have.
+    pub fn with(self, lists: Vec<(String, Vec<u32>)>, bad: Vec<String>, from: &str) -> Shelves { let mut s = Shelves { lists, bad, ..self }; s.from = s.named(from); s }
+    /// Which playlist a shelf is, if it is one; and the other way round.
+    pub fn playlist(&self, shelf: usize) -> Option<usize> { shelf.checked_sub(self.list.len()).filter(|k| *k < self.lists.len()) }
+    pub fn shelf(&self, playlist: usize) -> usize { self.list.len() + playlist }
+    pub fn has(&self, playlist: usize, song: u32) -> bool { self.lists.get(playlist).is_some_and(|l| l.1.contains(&song)) }
+    /// The shelf that shows as the playing one: the playlist it plays from, or else the folder of the song.
+    pub fn on(&self, song: usize) -> usize { if self.playlist(self.from).is_some() { self.from } else { self.of(song) } }
+    /// A typed name as the file will have it, or what is wrong with it. But: the playlist that gets it, if it is there already.
+    pub fn fits(&self, name: &str, but: Option<usize>) -> Result<String, &'static str> {
+        let n = crate::lists::safe(name); if n.is_empty() { return Err("type a name first"); } let l = n.to_lowercase();
+        if self.lists.iter().enumerate().any(|(k, e)| Some(k) != but && e.0[1..].to_lowercase() == l) || self.bad.iter().any(|b| b.to_lowercase() == l) { Err("there is one with this name") } else { Ok(n) }
     }
     /// The folder of a song, 0 for none.
     pub fn of(&self, song: usize) -> usize { self.of.get(song).copied().unwrap_or(0) }
-    pub fn named(&self, name: &str) -> usize { self.list.iter().skip(1).position(|e| e.0 == name).map_or(0, |i| i + 1) }
+    pub fn named(&self, name: &str) -> usize { if name.starts_with('/') { return self.lists.iter().position(|e| e.0 == name).map_or(0, |k| self.shelf(k)); } self.list.iter().skip(1).position(|e| e.0 == name).map_or(0, |i| i + 1) }
     /// The name of a folder, empty for all songs: to find it again when the folders change, and at the next start.
-    pub fn name(&self, i: usize) -> &str { if i == 0 { "" } else { self.list.get(i).map_or("", |e| &e.0) } }
-    /// Only what is in this folder, in the same order.
-    pub fn only<T>(&self, shelf: usize, all: (Vec<u32>, Vec<T>)) -> (Vec<u32>, Vec<T>) { if shelf == 0 { all } else { all.0.into_iter().zip(all.1).filter(|e| self.of(e.0 as usize) == shelf).unzip() } }
+    pub fn name(&self, i: usize) -> &str { if let Some(k) = self.playlist(i) { &self.lists[k].0 } else if i == 0 { "" } else { self.list.get(i).map_or("", |e| &e.0) } }
+    /// The same to be read.
+    pub fn title(&self, i: usize) -> &str { self.name(i).trim_start_matches('/') }
+    /// Only what is on this shelf, in the same order. Added: a playlist has its own order, the one in which the songs came in.
+    pub fn only<T>(&self, shelf: usize, added: bool, all: (Vec<u32>, Vec<T>)) -> (Vec<u32>, Vec<T>) {
+        if let Some(k) = self.playlist(shelf) {
+            let at: std::collections::HashMap<u32, usize> = self.lists[k].1.iter().enumerate().map(|(i, s)| (*s, i)).collect();
+            let mut v: Vec<(u32, T)> = all.0.into_iter().zip(all.1).filter(|e| at.contains_key(&e.0)).collect(); if added { v.sort_by_key(|e| at[&e.0]); } return v.into_iter().unzip();
+        }
+        if shelf == 0 { all } else { all.0.into_iter().zip(all.1).filter(|e| self.of(e.0 as usize) == shelf).unzip() }
+    }
 }
 
 #[cfg(test)]
@@ -98,6 +120,6 @@ mod tests {
     fn folders_largest_first() {
         let p = ["b/1.mp3", "a/c/2.mp3", "3.mp3", "b/4.mp3", "c/5.mp3"]; let s = Shelves::new(&p.map(Shelves::top), "c");
         assert_eq!(s.list, [("All songs".into(), 5), ("b".into(), 2), ("a".into(), 1), ("c".into(), 1)]); assert_eq!([0, 1, 2, 3, 4].map(|i| s.of(i)), [1, 2, 0, 1, 3]); assert_eq!((s.from, s.name(3), s.name(0), s.named("gone")), (3, "c", "", 0));
-        let all = || (vec![4, 3, 2, 1, 0], vec!["e", "d", "c", "b", "a"]); assert_eq!(s.only(1, all()), (vec![3, 0], vec!["d", "a"])); assert_eq!(s.only(0, all()), all());
+        let all = || (vec![4, 3, 2, 1, 0], vec!["e", "d", "c", "b", "a"]); assert_eq!(s.only(1, true, all()), (vec![3, 0], vec!["d", "a"])); assert_eq!(s.only(0, true, all()), all());
     }
 }

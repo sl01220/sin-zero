@@ -438,9 +438,10 @@ const CLEAR: f32 = 0.0;
 ///         close.draw(t, &mut px);
 ///
 /// So that the looks don't breathe instead of lying flat: while height() is below 1, the caps given to Looks are 1.
-pub struct Close { s: Start, look: Option<Look>, row: Vec<Rgb> }
+pub struct Close { s: Start, look: Option<Look>, row: Vec<Rgb>, /** The app shows a photo, which keeps its colours as they are. */ pub photo: bool }
 impl Close {
-    pub fn new(look: Option<Look>) -> Close { Close { s: Start::new(), look, row: vec![[0; 3]; W] } }
+    pub fn new(look: Option<Look>) -> Close { Close { s: Start::new(), look, row: vec![[0; 3]; W], photo: false } }
+    pub fn of(mut self, photo: bool) -> Close { self.photo = photo; self }
     /// Esc was held long enough: there is no way back.
     pub fn sure(&self, t: f32) -> bool { t >= HELD }
     /// All is black.
@@ -503,7 +504,7 @@ impl Close {
         for r in px.chunks_exact_mut(W) {
             self.row.copy_from_slice(r); slide(&self.row, r, by);
             for (p, was) in r.iter_mut().zip(&self.row) {
-                if p != was { *p = pure(*p); }
+                if p != was && !self.photo { *p = pure(*p); }
             }
         }
     }
@@ -592,14 +593,15 @@ impl Start {
 ///
 /// px is the app's live picture each time, so keys show at once. To cut it short, drop it. If the screen turns off again
 /// in the middle, Fall::new(px) takes what is there.
-pub struct Wake { s: Start }
+pub struct Wake { s: Start, /** As in Close. */ pub photo: bool }
 /// The line is as long as the screen, the picture begins to open, is open; the line is gone.
 const WAKE: [f32; 4] = [0.06, 0.02, 0.235, 0.13];
 /// The lifted blue of the app's letters. It is the one colour that is not pure, and stays as it is.
 const LIFTED: Rgb = [80, 110, 255];
 impl Default for Wake { fn default() -> Wake { Wake::new() } }
 impl Wake {
-    pub fn new() -> Wake { Wake { s: Start::new() } }
+    pub fn new() -> Wake { Wake { s: Start::new(), photo: false } }
+    pub fn of(mut self, photo: bool) -> Wake { self.photo = photo; self }
     /// The app's picture stands as it is.
     pub fn over(t: f32) -> bool { t >= WAKE[2] + 2.0 * LAG }
     /// Where to begin when Fall was stopped at t: as far open as the picture still was.
@@ -618,7 +620,7 @@ impl Wake {
             let left = 1.0 - span(t, 0.03, gone);
             if left > 0.2 { let half = mix(70.0, 161.0, out(span(t, 0.0, long))); let y = LINE.0; let th = 2.0 * left; self.s.stroke(&[(160.0 - half, y), (160.0 + half, y)], th); self.s.pour(k); }
         }
-        for (p, o) in px.iter_mut().zip(&self.s.px) { if p != o { *p = if *o == LIFTED { *o } else { pure(*o) }; } }
+        for (p, o) in px.iter_mut().zip(&self.s.px) { if p != o { *p = if self.photo || *o == LIFTED { *o } else { pure(*o) }; } }
     }
 }
 
