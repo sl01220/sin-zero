@@ -12,7 +12,7 @@ use crate::tone::TESTS;
 use crate::ui::{self, Ink, NAMES, PART, SHIFT, SIZE, Slide, TABS, line, next, silent, tab_rows, unused};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Page { Player, Menu, Songs, /** A name for a playlist is typed. */ Name, /** Internet radio. */ Radio, Settings, /** The buttons of a headset are shown to the app. */ Headset, Tests, Endless, Help, Credits }
+pub enum Page { Player, Menu, Songs, /** A name for a playlist is typed. */ Name, /** Internet radio. */ Radio, /** The correction for the user's headphones. */ Phones, Settings, /** The buttons of a headset are shown to the app. */ Headset, Tests, Endless, Help, Credits }
 /// What the app has to do. Settings and the ENDLESS mixer are changed right here, as both can be changed by anyone.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Do {
@@ -47,6 +47,8 @@ pub enum Do {
     Mind(usize), Songs,
     /// A key in the search of the radio, which knows its stations itself; and one in its list: 28 play, 14 save, 34 search, 1 back, 103 up, 108 down.
     Tune(u16), Station(u16),
+    /// A key on the page of the headphones, which knows them itself: the same numbers, and 105 and 106 a page up and down.
+    Phones(u16),
     /// The button that the setup of the headset asks for is not there; or it is done.
     Headset,
     /// Show the intro of the very first start once more.
@@ -78,7 +80,7 @@ const SEARCH: u16 = 34;
 /// The main menu and its folders. BACK stands last, and as the wheel has no end that is right above the first name.
 pub const MENUS: [&[(&str, To)]; 2] = [
     &[("SONGS", To::Folder(SHELF)), ("ENDLESS", To::Page(Page::Endless)), ("RADIO", To::Page(Page::Radio)), ("AUDIO", To::Folder(1)), (NAMES[6], To::Tab(6)), ("HELP", To::Page(Page::Help)), ("CREDITS", To::Page(Page::Credits))],
-    &[(NAMES[1], To::Tab(1)), (NAMES[0], To::Tab(0)), (NAMES[2], To::Tab(2)), (NAMES[3], To::Tab(3)), (NAMES[5], To::Tab(5)), (NAMES[4], To::Tab(4)), ("SOUND TESTS", To::Page(Page::Tests)), ("BACK", To::Back)]];
+    &[(NAMES[1], To::Tab(1)), (NAMES[0], To::Tab(0)), (NAMES[2], To::Tab(2)), (NAMES[3], To::Tab(3)), (NAMES[5], To::Tab(5)), (NAMES[4], To::Tab(4)), ("HEADPHONES", To::Page(Page::Phones)), (NAMES[7], To::Tab(7)), ("SOUND TESTS", To::Page(Page::Tests)), ("BACK", To::Back)]];
 /// The folder and the place an entry has.
 fn find(to: To) -> Option<(usize, usize)> { MENUS.iter().enumerate().find_map(|(f, m)| Some((f, m.iter().position(|e| e.1 == to)?))) }
 /// How long the keys show on the player, in seconds.
@@ -202,7 +204,7 @@ impl Nav {
     /// How many names the wheel has.
     fn size(&self, now: &Now) -> usize { if self.folder == SHELF { now.shelves.list.len() + 2 } else if self.folder == LISTS { now.shelves.lists.len() + 2 } else { MENUS[self.folder].len() } }
     /// Letters go into the search, so no key does its usual job.
-    pub fn typing(&self) -> bool { match self.page { Page::Songs => self.find.on, Page::Radio => self.tune, p => p == Page::Name } }
+    pub fn typing(&self) -> bool { match self.page { Page::Songs => self.find.on, Page::Radio | Page::Phones => self.tune, p => p == Page::Name } }
     /// The place in the list of the picked song. None: the search finds nothing, or the way back is picked.
     pub fn at(&self) -> Option<usize> { if self.find.on { self.find.at() } else { (!self.out).then_some(self.song) } }
     /// The row ".." is picked: the way back to the folders. It is none of the songs.
@@ -286,6 +288,10 @@ impl Nav {
         if self.dark { self.dark = false; if matches!(raw, 25 | 49) || self.page != Page::Player || self.window.is_some() || !matches!(code, SPACE | BACK | NEXT | UP | DOWN | MUTE | QUIET | LOUD) { return Do::Nothing; } }
         if self.typing() && !matches!(code, ESC | TAB) {
             if self.page == Page::Name { return self.letter(raw, held, now); }
+            if self.page == Page::Phones {
+                // it finds while letters are typed, so the arrows already pick
+                if held && !matches!(raw, 14 | 103 | 108) || raw == 0 { return Do::Nothing; } self.moved = if matches!(raw, 103 | 108) { 0.0 } else { 9.0 }; self.tune = !matches!(raw, 28 | 96); return Do::Phones(raw);
+            }
             if self.page == Page::Radio {
                 if held && raw != 14 || raw == 0 { return Do::Nothing; } self.moved = 9.0;
                 // Enter searches; an arrow goes back into the list
@@ -349,6 +355,14 @@ impl Nav {
                 ENTER | 14 => return Do::Station(code),
                 _ if tall => { self.moved = 0.0; return Do::Station(code); }
                 _ if wide => return Do::Nothing,
+                _ => {}
+            },
+            Page::Phones => match code {
+                ESC if self.tune || self.found => { (self.tune, self.moved) = (false, 9.0); return Do::Phones(ESC); }
+                ESC => { self.back(); return Do::Nothing; }
+                SEARCH => { (self.tune, self.moved) = (true, 9.0); return Do::Phones(SEARCH); }
+                ENTER => return if held { Do::Nothing } else { Do::Phones(ENTER) },
+                _ if tall || wide => { self.moved = if tall { 0.0 } else { 9.0 }; return Do::Phones(code); }
                 _ => {}
             },
             Page::Songs => match code {
@@ -462,7 +476,7 @@ impl Nav {
     }
 }
 /// Where a page lies around the player: songs left, settings right, ENDLESS below, the tests and the help above.
-fn place(p: Page) -> (i32, i32) { match p { Page::Name | Page::Radio => (0, 1), Page::Menu | Page::Player => (0, 0), Page::Songs => (-1, 0), Page::Settings => (1, 0), Page::Headset => (2, 0), Page::Endless => (0, 1), Page::Tests | Page::Help | Page::Credits => (0, -1) } }
+fn place(p: Page) -> (i32, i32) { match p { Page::Name | Page::Radio => (0, 1), Page::Phones => (1, 0), Page::Menu | Page::Player => (0, 0), Page::Songs => (-1, 0), Page::Settings => (1, 0), Page::Headset => (2, 0), Page::Endless => (0, 1), Page::Tests | Page::Help | Page::Credits => (0, -1) } }
 /// The way from one page to the next.
 pub fn way(from: Page, to: Page) -> (i32, i32) {
     // what the menu opens comes from the right, where its names are

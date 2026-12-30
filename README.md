@@ -19,6 +19,9 @@ A music player for the M5Stack CardputerZero, with 3D sound for headphones and e
 - **YouTube:** press Y, type a song and Enter plays it. It needs Wi-Fi. Each time the page starts up it gets the newest [yt-dlp](https://github.com/yt-dlp/yt-dlp) from its own GitHub and checks it before use.
 - **Radio:** RADIO in the menu (Tab) has popular stations from all over the world. Press G and type a name, a genre or a country, and Enter searches. Enter plays, Del saves a station. Saved ones come first, and Del on the player saves too. It needs Wi-Fi. The lists and searches come from [radio-browser.info](https://www.radio-browser.info), which gets your search words and which station you play, and nothing about you; playing connects to the station itself. Radio is live: no jumping, no DJ, no speed or pitch. After a pause it goes on live.
 - **EQ and more:** bass, warmth, speed, pitch, stereo width, loudness, and sound tests from 20 Hz to 20 kHz.
+- **Songs blend:** the end of a song fades into the start of the next, and silence at the start and the end of a song is left out, never in the middle. SONG CHANGE in the menu, under AUDIO, sets how long, or turns either off.
+- **Headphone tuning:** HEADPHONES in the menu, under AUDIO, has 6028 measured headphones. Press G, type the name of yours, and Enter evens out their sound. Enter once more turns it off, to hear the difference. The numbers come from [AutoEq](https://github.com/jaakkopasanen/AutoEq) by Jaakko Pasanen and lie in the app, so it needs no network.
+- **Behind other apps:** on Gh0st OS the music plays on when you switch to another app with Fn+Tab.
 - **Headset buttons:** the buttons on headphones with a wire and a microphone work too. Under SCREEN in the menu, pick Headset button and press Enter: Sin Zero asks for each button twice and learns them. With three buttons they are back, play and next. With one, press once to play or pause, twice for the next song, three times for the one before. Both kinds of headset plugs work, it finds out which one it is. For this it watches the line of the microphone for the jump a button makes, and makes the microphone of the headset quieter while music plays. No sound is kept or sent.
 - **Battery saver:** with the screen off and no plug, unused Wi-Fi and Bluetooth rest until the screen comes back.
 
@@ -55,8 +58,10 @@ Press P, then turn the device.
 | ![Tone](docs/tone.png) | ![Sound tests](docs/tests.png) | ![Hearing range](docs/hearing.png) |
 | **Settings** | **All keys** | **Song number** |
 | ![Settings](docs/settings.png) | ![All keys](docs/help.png) | ![A song number being typed](docs/number.png) |
-| **Credits** | **Radio** | |
-| ![Credits](docs/credits.png) | ![Radio stations](docs/radio.png) | |
+| **Radio** | **Headphone tuning** | **Song change** |
+| ![Radio stations](docs/radio.png) | ![Headphones to pick from](docs/headphones.png) | ![How songs blend](docs/change.png) |
+| **Credits** | | |
+| ![Credits](docs/credits.png) | | |
 
 ## Keys
 

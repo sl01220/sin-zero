@@ -31,6 +31,8 @@ pub struct Shared {
     /// the results in Hz (0: not heard).
     pub test: AtomicU32, pub tone: AtomicU32, pub hz: AtomicU32, pub heard: AtomicBool, pub stage: AtomicU32, pub low: AtomicU32, pub high: AtomicU32,
     pub mind: mind::Mix,
+    /** The song whose end is known, where it ends, and where its sound does, in seconds. */ pub tail: Mutex<(String, f64, f64)>,
+    /** The correction for the user's headphones, and how often it was changed. */ pub tuning: Mutex<Option<Arc<crate::phones::Tuning>>>, pub tunings: AtomicU32,
     pub set: Sets, pub playing: AtomicBool, pub stop: AtomicBool, pub song: AtomicU32,
     /// Asked for: +1 next, -1 back, and seconds to jump.
     pub skip: AtomicI32, pub jump: AtomicI32,
@@ -121,22 +123,49 @@ fn has(c: &Child) -> Has {
 }
 /// Plays samples faster or slower, which also moves the pitch. Smooth curve through four samples.
 #[derive(Default)]
-pub struct Resample { have: Vec<[f32; 2]>, at: f64, odd: Vec<u8>, eof: bool }
+pub struct Resample { have: Vec<[f32; 2]>, at: f64, odd: Vec<u8>, eof: bool, /** So many samples of silence may still be left out at the start; so many were. */ lead: usize, cut: usize }
+/// Quieter than this counts as silence: -60 dB, far below any fade that is still heard.
+const HUSH: f32 = 0.001;
+/// Silence at the start of a song is left out only when there is more than `LEAST` of it, never more than `MOST`, and `KEEP` of it stays.
+const LEAST: usize = 28800;
+const KEEP: usize = 14400;
+const MOST: usize = 48000 * 15;
 impl Resample {
+    /// A song from its start, without the silence there if that is wanted.
+    fn from_start(cut: bool) -> Resample { Resample { lead: if cut { MOST } else { 0 }, ..Resample::default() } }
+    /// Goes through the silence at the start without waiting for ffmpeg. True: the song can begin.
+    fn prime(&mut self, c: &mut Child) -> bool {
+        for _ in 0..60 {
+            if self.lead == 0 { return true; }
+            match has(c) { Has::Enough => {} Has::Nothing => return false, Has::Empty => { self.lead = 0; return true; } }
+            let (from, mut b) = (self.have.len(), [0u8; 8192]);
+            match c.stdout.as_mut().map(|o| o.read(&mut b)) { Some(Ok(n)) if n > 0 => self.take(&b[..n]), _ => { self.eof = true; self.lead = 0; return true; } }
+            self.begin(from);
+        }
+        self.lead == 0
+    }
+    /// Looks through the samples from `from` on: at the first sound it is over.
+    fn begin(&mut self, from: usize) {
+        let loud = self.have[from..].iter().position(|v| v[0].abs().max(v[1].abs()) > HUSH).map(|i| from + i);
+        let end = loud.unwrap_or(self.have.len());
+        if self.cut > 0 || end > LEAST { let n = end.saturating_sub(KEEP).min(self.lead); self.have.drain(..n); self.cut += n; self.lead -= n; }
+        if loud.is_some() { self.lead = 0; }
+    }
+    fn take(&mut self, b: &[u8]) {
+        self.odd.extend_from_slice(b); let k = self.odd.len() / 8 * 8;
+        self.have.extend(self.odd[..k].chunks_exact(8).map(|b| [f32::from_le_bytes([b[0], b[1], b[2], b[3]]), f32::from_le_bytes([b[4], b[5], b[6], b[7]])])); self.odd.drain(..k);
+    }
     /// Reads what a block needs; true when the song has not that much left.
     fn short(&mut self, rate: f32, from: &mut impl Read) -> bool {
         let need = (self.at + rate as f64 * B as f64) as usize + 4;
         let mut b = [0u8; 8192];
         while self.have.len() < need && !self.eof {
-            match from.read(&mut b) { Ok(n) if n > 0 => self.odd.extend_from_slice(&b[..n]), _ => self.eof = true }
-            let k = self.odd.len() / 8 * 8;
-            self.have.extend(self.odd[..k].chunks_exact(8).map(|b| [f32::from_le_bytes([b[0], b[1], b[2], b[3]]), f32::from_le_bytes([b[4], b[5], b[6], b[7]])]));
-            self.odd.drain(..k);
+            match from.read(&mut b) { Ok(n) if n > 0 => self.take(&b[..n]), _ => self.eof = true }
         }
         self.have.len() < need
     }
     /// Another song goes on right behind the last sample of this one.
-    fn join(&mut self) { self.odd.clear(); self.eof = false; }
+    fn join(&mut self, next: Resample) { self.odd = next.odd; self.eof = next.eof; self.have.extend(next.have); }
     /// Fills a block; false when the song is over.
     pub fn fill(&mut self, x: &mut [[f32; 2]; B], rate: f32, from: &mut impl Read) -> bool {
         let over = self.short(rate, from);
@@ -223,26 +252,51 @@ const TURN: (f32, f32) = (0.12, 0.15);
 struct Edge { at: f32 }
 impl Edge {
     fn gain(&self) -> f32 { self.at * self.at * (3.0 - 2.0 * self.at) }
+    /// The same for two songs that blend: together they stay as loud as one.
+    fn blend(&mut self, up: bool, secs: f32) -> f32 { self.step(up, secs); (self.at * std::f32::consts::FRAC_PI_2).sin() }
     /// One sample further, up or down, the whole way in `secs`.
     fn step(&mut self, up: bool, secs: f32) -> f32 { let d = 1.0 / (secs * 48000.0); self.at = if up { (self.at + d).min(1.0) } else { (self.at - d).max(0.0) }; self.gain() }
+}
+/// A song that still sounds under the new one: how loud it is by now, how long it takes to go, and whether the two blend.
+struct Old { c: Child, res: Resample, edge: Edge, secs: f32, blend: bool }
+/// Where a song really ends and where its last sound is, in seconds: its last 40 s are decoded once, small and in the
+/// background. None: the file doesn't end where it says, so nobody may count on it.
+fn last_sound(f: &str, long: f64) -> Option<(f64, f64)> {
+    const RATE: f64 = 8000.0; let from = (long - 40.0).max(0.0);
+    let o = Command::new("timeout").args(["20", "nice", "-n", "15", "ffmpeg", "-v", "error", "-nostdin", "-threads", "1", "-ss", &format!("{from:.3}"), "-i", f, "-vn", "-ac", "2", "-ar", "8000", "-f", "s16le", "-"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?.stdout;
+    let n = o.len() / 4; if (n as f64 / RATE - (long - from)).abs() > 1.5 { return None; }
+    let loud = o.chunks_exact(4).rposition(|b| [i16::from_le_bytes([b[0], b[1]]), i16::from_le_bytes([b[2], b[3]])].iter().any(|v| v.unsigned_abs() as f32 > HUSH * 32768.0));
+    Some((from + n as f64 / RATE, from + loud.map_or(0, |i| i + 1) as f64 / RATE))
+}
+/// Where the next song may begin: `blend` seconds before the end, or where the sound ends if the silence behind it is left out.
+/// Half a second of it stays, and less than a second is left alone. None: at the very last sample, as the file has it.
+fn leave_at(end: f64, sound: f64, trim: bool, blend: f64) -> Option<f64> {
+    let cut = trim && end - sound > 1.0; let end = if cut { sound + 0.5 } else { end };
+    // a short song is not eaten up by its two blends
+    let blend = blend.min(end / 4.0); (cut || blend > 0.0).then_some(end - blend)
 }
 fn end(c: Option<Child>) { if let Some(mut c) = c { let _ = c.kill(); let _ = c.wait(); } }
 
 /// ffprobe tells how long each new song is.
 fn measure(sh: Arc<Shared>, songs: Songs) {
-    let (mut known, mut long) = (String::new(), 0);
+    let (mut known, mut long) = (String::new(), 0); let (mut exact, mut since, mut looked) = (0f64, std::time::Instant::now(), false);
     while !sh.stop.load(Relaxed) {
         let n = sh.path(&songs);
         if n != known {
             // the same song, now from the disk: its length is known
             let same = net(&known) && !net(&n) && long > 0 && sh.length.load(Relaxed) == long; known = n; if same { continue; }
+            (exact, since, looked) = (0.0, std::time::Instant::now(), false);
             sh.length.store(0, Relaxed); if let Some(s) = told(&known) { long = s; continue; }
             let o = Command::new("timeout").args(["5", "ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", &known]).stdin(Stdio::null()).stderr(Stdio::null()).output();
             let secs = o.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f32>().ok()).unwrap_or(0.0);
-            long = secs.round() as u32;
+            long = secs.round() as u32; exact = secs as f64;
         }
         // the player sets it to 0 at every change, also when the same song comes back
         if sh.length.load(Relaxed) == 0 && sh.path(&songs) == known { sh.length.store(long, Relaxed); }
+        // once the song plays quietly along: opening it and jumping about come first
+        if !looked && exact > 20.0 && since.elapsed().as_secs() >= 5 && sh.playing.load(Relaxed) && !sh.dj.load(Relaxed) && (sh.set.get(Id::Blend) > 0 || sh.set.get(Id::Trim) == 1) {
+            looked = true; if let Some((e, s)) = last_sound(&known, exact) { *sh.tail.lock().unwrap() = (known.clone(), e, s); }
+        }
         std::thread::sleep(Duration::from_millis(500));
     }
 }
@@ -281,7 +335,10 @@ pub fn intro(zero: &Mutex<std::time::Instant>, tap: &crate::spectrum::Tap, stop:
 pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
     { let (s, l) = (sh.clone(), songs.clone()); std::thread::spawn(move || measure(s, l)); }
     #[cfg(test)]
-    let speakers = |_: Option<String>, _: u32| Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().ok();
+    let speakers = |s: Option<String>, _: u32| match s.filter(|s| s.starts_with('/')) {
+        // as fast as a speaker takes it, and kept
+        Some(f) => Command::new("ffmpeg").args(["-v", "error", "-y", "-re", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "-", "-f", "f32le", &f]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().ok(),
+        None => Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().ok() };
     let Some(mut out) = speakers(sink.clone(), 60) else { sh.dead.store(true, Relaxed); return };
     let mut pipe = out.stdin.take().unwrap();
     // SAFETY: our own pipe. A short one, so keys and head turns are heard at once.
@@ -290,7 +347,7 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
     let (mut before, mut after, mut res, mut stretch) = (Before::new(), After::new(), Resample::default(), 1f32);
     let (mut moved, mut failed, mut asked, mut played) = (std::time::Instant::now(), String::new(), None::<std::time::Instant>, false);
     // the next song, open already: its file, its stretch
-    let mut next = None::<(String, f32, Child, bool)>;
+    let mut next = None::<(String, f32, Child, bool, Resample)>;
     // Another song or place was asked for: a song on its way gives no sound yet (`waits`), and `warm` says who opens it.
     // The first press opens at once; more of them in a row wait until the user has stopped, so only the last one is opened.
     let (mut opener, mut waits, mut warm, mut hold, mut turned, mut key) = (Opener { air: sh.air.clone(), ..Opener::default() }, false, false, None::<std::time::Instant>, None::<std::time::Instant>, None::<std::time::Instant>);
@@ -301,7 +358,9 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
     let mut tuner = crate::station::Tuner::default();
     let (mut flick, mut throw) = (Flick::default(), None::<Throw>);
     // the song a key ended plays on until it has faded; `slow`: what the timer and the closing leave; `paused`: this edge is a pause
-    let (mut tail, mut slow, mut paused, mut follow) = (None::<(Child, Resample, Edge)>, 1f32, true, false);
+    let (mut olds, mut slow, mut paused, mut follow) = (Vec::<Old>::new(), 1f32, true, false);
+    // how long the song that plays takes to come in: longer than `TURN` while it blends with the one before
+    let mut rise_in = TURN.1; let mut tune = crate::phones::Tune::default();
     let (mut still, mut tests, mut ended, mut blind) = (0, 0u32, false, false);
     let mut gen_ = Gen::new(0, 1, false);
     // songs in a row that gave no sound
@@ -313,7 +372,7 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
     // the turntable: its song, the hand, and the quicker way to the speakers that it needs, which takes a moment to open
     let (mut deck, mut hand, mut quick_way, mut opening) = (None::<Deck>, None::<Hand>, false, None::<(Child, std::time::Instant)>);
     // the song that plays stops here, softly if it can be heard
-    macro_rules! leave { () => { if let Some(c) = dec.take() { if edge.at > 0.0 && !waits && made == 0 { if let Some((c, ..)) = tail.replace((c, std::mem::take(&mut res), rise)) { end(Some(c)); } } else { end(Some(c)); } } } }
+    macro_rules! leave { () => { if let Some(c) = dec.take() { if edge.at > 0.0 && !waits && made == 0 { for o in &mut olds { o.secs = o.secs.min(TURN.0); } if olds.len() > 2 { end(Some(olds.remove(0).c)); } olds.push(Old { c, res: std::mem::take(&mut res), edge: rise, secs: TURN.0, blend: rise_in > TURN.1 }); } else { end(Some(c)); } } rise_in = TURN.1; } }
     while !sh.stop.load(Relaxed) {
         let mut other = false;
         let skip = sh.skip.swap(0, Relaxed);
@@ -372,7 +431,7 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
         // the same way between songs and endless music
         let want = sh.mind.kind.load(Relaxed);
         if want != made && edge.at == 0.0 {
-            made = want; since = 0.0; if made == 0 { sh.at.store((secs * 1000.0) as u32, Relaxed); } end(dec.take()); key = None; if let Some((c, ..)) = tail.take() { end(Some(c)); }
+            made = want; since = 0.0; if made == 0 { sh.at.store((secs * 1000.0) as u32, Relaxed); } end(dec.take()); key = None; for o in olds.drain(..) { end(Some(o.c)); }
             band = (made as usize).checked_sub(1).map(|i| mind::Composer::new(mind::program(i).0, seed()));
             // nothing of the last one goes on in this one
             (pulse, sky, limit, drums) = (mind::Pulse::new(), mind::Weather::new(seed()), mind::Limit::new(), mind::drum_gain(&sh.mind.levels(made)));
@@ -401,7 +460,7 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
                 if deck.as_ref().is_some_and(|d| d.on) { deck.as_mut().unwrap().out = true; } else { deck = Some(Deck::new(&path, secs, long, st, |from| cold(&path, from, st))); }
             }
             if let Some(d) = deck.as_mut().filter(|d| !d.on && !d.out && d.path == path && d.has(secs)) {
-                d.on = true; d.place(secs); if let Some(c) = dec.take() { if edge.at > 0.0 && !waits { if let Some((c, ..)) = tail.replace((c, std::mem::take(&mut res), Edge { at: 1.0 })) { end(Some(c)); } d.plate.v = sh.set.rates().0; } else { end(Some(c)); } }
+                d.on = true; d.place(secs); if let Some(c) = dec.take() { if edge.at > 0.0 && !waits { olds.push(Old { c, res: std::mem::take(&mut res), edge: rise, secs: TURN.0, blend: rise_in > TURN.1 }); d.plate.v = sh.set.rates().0; } else { end(Some(c)); } }
                 (waits, blind) = (false, false); if let Some(t) = next.take() { end(Some(t.2)); } sh.loading.store(false, Relaxed);
             }
         }
@@ -411,11 +470,12 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
         let go = play || turns && here && (held || deck.as_ref().is_some_and(|d| d.plate.v.abs() > 0.03));
         // a station is let go while it is paused or a test sounds, and play joins it live again. It is not opened before that
         if live && (testing || !go && edge.at == 0.0) { end(dec.take()); (waits, pause, secs, tuner) = (true, None, 0.0, Default::default()); sh.loading.store(false, Relaxed); }
+        let trim = sh.set.get(Id::Trim) == 1;
         // the song on the screen is open before anyone presses play, once the user has stopped jumping in it
         if jump != 0 { moved = std::time::Instant::now(); }
         if dec.is_none() && !live && !turns && settled && !play && !testing && made == 0 && want == 0 && !sh.late.load(Relaxed) && failed != sh.path(&songs) && (secs == 0.0 || moved.elapsed().as_millis() > 300) {
             stretch = sh.set.rates().1; let path = sh.path(&songs);
-            (dec, warm) = opener.open(&path, secs as f32, stretch); (res, waits) = (Resample::default(), true);
+            (dec, warm) = opener.open(&path, secs as f32, stretch); (res, waits) = (Resample::from_start(trim && secs == 0.0 && !net(&path)), true);
             if dec.is_none() { failed = path; }
         }
         // one more ffmpeg gets ready for the next key, once nothing else is being opened
@@ -429,11 +489,11 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
         let mut x = [[0f32; 2]; B];
         // the song a key ended, or that the record took over, fades under the new sound
         macro_rules! old_song { ($rate:expr) => {
-            if let Some((c, r, e)) = &mut tail {
-                let mut old = [[0f32; 2]; B]; if crate::station::dry(c) { r.eof = true; } r.fill(&mut old, $rate, c.stdout.as_mut().unwrap());
-                for (v, o) in x.iter_mut().zip(old) { let k = e.step(false, TURN.0); for c in 0..2 { v[c] += o[c] * k; } }
-                if e.at == 0.0 { end(tail.take().map(|t| t.0)); }
+            for o in &mut olds {
+                let mut old = [[0f32; 2]; B]; if crate::station::dry(&o.c) { o.res.eof = true; } o.res.fill(&mut old, $rate, o.c.stdout.as_mut().unwrap());
+                for (v, w) in x.iter_mut().zip(old) { let k = if o.blend { o.edge.blend(false, o.secs) } else { o.edge.step(false, o.secs) }; for c in 0..2 { v[c] += w[c] * k; } }
             }
+            while let Some(i) = olds.iter().position(|o| o.edge.at == 0.0) { end(Some(olds.remove(i).c)); }
         } }
         if testing {
             x = gen_.fill(sh.tone.load(Relaxed));
@@ -458,12 +518,16 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
             if st != stretch { stretch = st; leave!(); (waits, rise) = (true, Edge { at: 0.0 }); }
             // near the end the next one gets ready, so there is no gap
             let long = sh.length.load(Relaxed) as f64;
-            if next.is_none() && !waits && long > 20.0 && secs > long - 8.0 && secs < long - 1.0 && !sh.late.load(Relaxed) && sh.guest.lock().unwrap().is_none() && let Some(m) = sh.follow(n, songs.len() as i32) {
+            // the place where the next one begins, if that is before the last sample
+            let blend = sh.set.get(Id::Blend) as f64 * (rate * stretch) as f64;
+            let part = if live || long == 0.0 { None } else { let t = sh.tail.lock().unwrap(); if t.0 == sh.path(&songs) { leave_at(t.1, t.2, trim, blend) } else { None } };
+            if next.is_none() && !waits && long > 20.0 && secs > part.unwrap_or(long) - 8.0 && secs < long - 1.0 && !sh.late.load(Relaxed) && sh.guest.lock().unwrap().is_none() && let Some(m) = sh.follow(n, songs.len() as i32) {
                 let p = songs.get(m as usize).to_string();
-                if let (Some(c), w) = opener.open(&p, 0.0, stretch) { next = Some((p, stretch, c, w)); }
+                if let (Some(c), w) = opener.open(&p, 0.0, stretch) { next = Some((p, stretch, c, w, Resample::from_start(trim))); }
             }
-            if dec.is_none() && secs == 0.0 && let Some((p, s, c, w)) = next.take() { if p == sh.path(&songs) && s == stretch { (dec, warm, waits) = (Some(c), w, true); res = Resample::default(); } else { end(Some(c)); } }
-            if dec.is_none() && settled && !resting { (dec, warm) = opener.open(&sh.path(&songs), secs as f32, stretch); (res, waits) = (Resample::default(), true); }
+            if let Some((.., c, _, r)) = &mut next { r.prime(c); }
+            if dec.is_none() && secs == 0.0 && let Some((p, s, c, w, r)) = next.take() { if p == sh.path(&songs) && s == stretch { (dec, warm, waits) = (Some(c), w, true); res = r; } else { end(Some(c)); } }
+            if dec.is_none() && settled && !resting { let path = sh.path(&songs); (dec, warm) = opener.open(&path, secs as f32, stretch); (res, waits) = (Resample::from_start(trim && secs == 0.0 && !net(&path)), true); }
             // nobody waits for a song here: until it has sound there is silence, and every key still works
             let mut over = dec.is_none() && settled && !resting;
             if waits && let Some(d) = &dec { match has(d) {
@@ -476,11 +540,23 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
                 Has::Empty => over = true,
                 Has::Nothing => {}
             } }
+            // the silence at its start is left out, and the clock starts behind it
+            if res.lead > 0 && !waits && let Some(d) = &mut dec { waits = !res.prime(d); }
+            if !waits && res.cut > 0 { secs += std::mem::take(&mut res.cut) as f64 / 48000.0 * stretch as f64; }
             sh.loading.store(waits && !over, Relaxed);
-            // the next song is open: its first sample comes right behind the last one of this
-            if !waits && secs > 0.0 && next.as_ref().is_some_and(|t| t.1 == stretch && has(&t.2) == Has::Enough) && let Some(d) = &mut dec && res.short(rate, d.stdout.as_mut().unwrap()) {
-                if let Some(m) = sh.follow(n, songs.len() as i32) && sh.guest.lock().unwrap().is_none() && next.as_ref().is_some_and(|t| t.0 == songs.get(m as usize)) && let Some((_, _, c, w)) = next.take() {
-                    end(dec.replace(c)); (warm, ended, secs) = (w, true, 0.0); res.join(); sh.song.store(m as u32, Relaxed); new_song(&sh);
+            // the next song is open, and it is time: the two blend, or it follows on the last sound of this one
+            let open = |t: &(String, f32, Child, bool, Resample)| t.1 == stretch && t.4.lead == 0 && has(&t.2) == Has::Enough;
+            if !waits && dec.is_some() && part.is_some_and(|p| secs >= p) && next.as_ref().is_some_and(open) && sh.skip.load(Relaxed) == 0 && sh.pick.load(Relaxed) == 0
+                && let Some(m) = sh.follow(n, songs.len() as i32) && sh.guest.lock().unwrap().is_none() && next.as_ref().is_some_and(|t| t.0 == songs.get(m as usize)) && let Some((_, _, c, w, r)) = next.take() {
+                let took = (sh.set.get(Id::Blend) as f32).min((long / 4.0) as f32).max(0.05);
+                if let Some(c) = dec.replace(c) { olds.push(Old { c, res: std::mem::replace(&mut res, r), edge: rise, secs: took, blend: true }); }
+                (rise, rise_in, warm, ended) = (Edge { at: 0.0 }, took, w, true); secs = std::mem::take(&mut res.cut) as f64 / 48000.0 * stretch as f64;
+                sh.song.store(m as u32, Relaxed); new_song(&sh);
+            }
+            // or its first sample comes right behind the last one of this
+            if !waits && secs > 0.0 && next.as_ref().is_some_and(open) && let Some(d) = &mut dec && res.short(rate, d.stdout.as_mut().unwrap()) {
+                if let Some(m) = sh.follow(n, songs.len() as i32) && sh.guest.lock().unwrap().is_none() && next.as_ref().is_some_and(|t| t.0 == songs.get(m as usize)) && let Some((_, _, c, w, mut r)) = next.take() {
+                    end(dec.replace(c)); (warm, ended, secs) = (w, true, std::mem::take(&mut r.cut) as f64 / 48000.0 * stretch as f64); res.join(r); sh.song.store(m as u32, Relaxed); new_song(&sh);
                 }
             }
             // the network is late: silence until there is more, and the keys still work
@@ -488,7 +564,7 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
             if !waits { tuner.plays(&sh.air); }
             if !waits && let Some(d) = &mut dec {
                 over = !res.fill(&mut x, rate, d.stdout.as_mut().unwrap());
-                if rise.at < 1.0 { for v in &mut x { let k = rise.step(true, TURN.1); *v = v.map(|e| e * k); } }
+                if rise.at < 1.0 { for v in &mut x { let k = if rise_in > TURN.1 || rise_in < TURN.0 { rise.blend(true, rise_in) } else { rise.step(true, TURN.1) }; *v = v.map(|e| e * k); } if rise.at >= 1.0 { rise_in = TURN.1; } }
                 if let Some(k) = key.take() { eprintln!("load: {} ms from the last key, {}", k.elapsed().as_millis(), if warm { "warm" } else { "cold" }); }
             }
             // it broke off in the middle: again from here, a few times
@@ -544,7 +620,7 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
                 if quiet >= 1.0 { quiet -= 1.0; let _ = sh.mind.left.compare_exchange(left, left - 1, Relaxed, Relaxed); if left == 1 { sh.mind.timer.store(0, Relaxed); sh.playing.store(false, Relaxed); } }
             }
         }
-        if !testing { after.run(&mut y, &sh.set, yaw.is_none()); }
+        if !testing { tune.run(&mut y, sh.tunings.load(Relaxed), || sh.tuning.lock().unwrap().clone()); after.run(&mut y, &sh.set, yaw.is_none()); }
         let left = sh.mind.left.load(Relaxed);
         let hush = 1.0 - sh.hush.load(Relaxed).min(1000) as f32 / 1000.0;
         let to = if !play { slow.min(hush) } else if testing || left == 0 || left >= 60 { hush } else { ((left as f64 - quiet).max(0.0) / 60.0) as f32 * hush };
@@ -564,7 +640,7 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
         if top > 0.001 && let Some(t) = asked.take() { eprintln!("play: first sound made after {} ms", t.elapsed().as_millis()); }
         if pipe.write_all(&o).is_err() { sh.dead.store(true, Relaxed); break; }
     }
-    end(dec); end(opening.map(|o| o.0)); end(tail.map(|t| t.0)); end(next.map(|n| n.2)); end(opener.spare.map(|s| s.0)); drop(pipe); end(Some(out));
+    end(dec); end(opening.map(|o| o.0)); for o in olds { end(Some(o.c)); } end(next.map(|n| n.2)); end(opener.spare.map(|s| s.0)); drop(pipe); end(Some(out));
 }
 
 #[cfg(test)]
@@ -599,10 +675,47 @@ mod tests {
         o.ready(1.0); let c = o.open("/no/such.mp3", 0.0, 1.0).0.unwrap(); std::thread::sleep(Duration::from_millis(900)); assert_eq!(has(&c), Has::Empty); end(Some(c)); std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
+    fn where_a_song_is_left() {
+        // with silence at its end, without, with less than a second of it, and a short one
+        assert_eq!([leave_at(200.0, 190.0, true, 4.0), leave_at(200.0, 190.0, false, 4.0), leave_at(200.0, 199.2, true, 4.0), leave_at(200.0, 190.0, true, 0.0), leave_at(200.0, 199.9, true, 0.0), leave_at(24.0, 24.0, true, 12.0)], [Some(186.5), Some(196.0), Some(196.0), Some(190.5), None, Some(18.0)]);
+    }
+    #[test]
+    fn silence_at_the_start_goes_but_not_all_of_it() {
+        let cut = |quiet: usize, level: f32| { let mut r = Resample::from_start(true); let all: Vec<u8> = (0..quiet + 9000).flat_map(|i| { let b = (if i < quiet { level } else { 0.5 }).to_le_bytes(); [b, b].concat() }).collect();
+            for b in all.chunks(8192) { let from = r.have.len(); r.take(b); if r.lead > 0 { r.begin(from); } } assert_eq!(r.have.len() + r.cut, quiet + 9000); (r.cut, r.have.iter().position(|v| v[0] == 0.5).unwrap()) };
+        assert_eq!(cut(20000, 0.0), (0, 20000)); assert_eq!(cut(0, 0.0), (0, 0)); let (c, left) = cut(96000, 0.0); assert!(c == 81600 && left == KEEP, "{c} {left}");
+        // a soft start is music
+        assert_eq!(cut(96000, 0.002), (0, 96000)); assert_eq!(cut(48000 * 20, 0.0).0, MOST);
+    }
+    /// Two real files, each with silence around its tone, and what comes out of the speakers.
+    #[test]
+    fn songs_blend_and_their_silence_is_left_out() {
+        let d = std::env::temp_dir().join(format!("sin-blend-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); let p = |n: &str| d.join(n).to_str().unwrap().to_string();
+        let song = |n: &str, hz: u32, a: u32, b: u32, c: u32| assert!(Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("aevalsrc=0.3*sin({hz}*2*PI*t)*between(t\\,{a}\\,{}):s=48000:d={}", a + b, a + b + c), "-ac", "2", &p(n)]).status().unwrap().success());
+        song("a.flac", 440, 2, 20, 5); song("b.flac", 1760, 3, 25, 0); song("c.flac", 440, 0, 25, 0);
+        let near = |a: Option<(f64, f64)>, b: (f64, f64)| a.is_some_and(|a| (a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.05); assert!(near(last_sound(&p("a.flac"), 27.0), (27.0, 22.0)), "{:?}", last_sound(&p("a.flac"), 27.0)); assert!(near(last_sound(&p("c.flac"), 25.0), (25.0, 25.0)));
+        // it is shorter than it says
+        assert_eq!(last_sound(&p("c.flac"), 60.0), None);
+        let run_ = |blend: i32, trim: i32| { let (a, b, out) = (p("a.flac"), p("b.flac"), p(&format!("{blend}-{trim}.raw"))); std::thread::spawn(move || {
+            let sh = Arc::new(Shared::default()); let songs = Songs::new(vec![a, b]); sh.queue(vec![0, 1], Some(0)); sh.set.put(Id::Blend as usize, blend); sh.set.put(Id::Trim as usize, trim); sh.spot.store(10_000, Relaxed); sh.playing.store(true, Relaxed);
+            let (s, o) = (sh.clone(), out.clone()); let h = std::thread::spawn(move || run(s, songs, Some(o))); std::thread::sleep(Duration::from_secs(29)); let at = (sh.song.load(Relaxed), sh.at.load(Relaxed)); sh.stop.store(true, Relaxed); let _ = h.join(); std::thread::sleep(Duration::from_millis(500));
+            let x: Vec<f32> = std::fs::read(out).unwrap().chunks_exact(8).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+            // each 50 ms: how much of either tone
+            let of = |w: &[f32], hz: f32| { let (mut s, mut c) = (0f32, 0f32); for (i, v) in w.iter().enumerate() { let t = std::f32::consts::TAU * hz * i as f32 / 48000.0; s += v * t.sin(); c += v * t.cos(); } (s * s + c * c).sqrt() * 2.0 / w.len() as f32 };
+            (x.chunks_exact(2400).map(|w| (of(w, 440.0), of(w, 1760.0))).collect::<Vec<_>>(), at) }) };
+        let (both, trim, none) = (run_(3, 1), run_(0, 1), run_(0, 0)); let (both, trim, none) = (both.join().unwrap(), trim.join().unwrap(), none.join().unwrap());
+        let last = |v: &[(f32, f32)]| v.iter().rposition(|e| e.0 > 0.01).unwrap() as f32 / 20.0; let first = |v: &[(f32, f32)]| v.iter().position(|e| e.1 > 0.01).unwrap() as f32 / 20.0; let full = both.0[200].0; assert!(full > 0.1, "{full}");
+        println!("blend: 440 until {:.2}, 1760 from {:.2}; only trimmed: {:.2}, {:.2}; as it is: {:.2}, {:.2}; at {:?}", last(&both.0), first(&both.0), last(&trim.0), first(&trim.0), last(&none.0), first(&none.0), both.1);
+        assert!(last(&both.0) - first(&both.0) > 1.5 && both.1.0 == 1); let (a, b) = ((first(&both.0) * 20.0) as usize, (last(&both.0) * 20.0) as usize);
+        // while they blend it is about as loud as before, and it never jumps
+        for w in both.0[a..b + 20].windows(2) { let l = |e: (f32, f32)| (e.0 * e.0 + e.1 * e.1).sqrt(); assert!(l(w[0]) > full * 0.6 && l(w[0]) < full * 1.3 && (w[1].0 - w[0].0).abs() < full * 0.35 && (w[1].1 - w[0].1).abs() < full * 0.25, "{w:?} of {full}"); }
+        let gap = first(&trim.0) - last(&trim.0); assert!((0.6..1.1).contains(&gap), "{gap}"); let gap = first(&none.0) - last(&none.0); assert!((7.7..8.3).contains(&gap), "{gap}"); std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
     fn songs_join_without_a_gap() {
         let song = |from: usize, n: usize| -> Vec<u8> { (from..from + n).flat_map(|i| { let v = (i as f32).to_le_bytes(); [v, v].concat() }).collect() };
         let (a, b) = (song(1, 1300), song(1301, 4000)); let (mut a, mut b) = (&a[..], &b[..]); let (mut r, mut o, mut second) = (Resample::default(), vec![], false);
-        for _ in 0..8 { let mut x = [[0.0; 2]; B]; if !second && r.short(1.0, &mut a) { r.join(); second = true; } assert!(if second { r.fill(&mut x, 1.0, &mut b) } else { r.fill(&mut x, 1.0, &mut a) }); o.extend(x.map(|v| v[0])); }
+        for _ in 0..8 { let mut x = [[0.0; 2]; B]; if !second && r.short(1.0, &mut a) { r.join(Resample::default()); second = true; } assert!(if second { r.fill(&mut x, 1.0, &mut b) } else { r.fill(&mut x, 1.0, &mut a) }); o.extend(x.map(|v| v[0])); }
         // one by one, and nothing twice or left out
         assert!(second && o.windows(2).skip(2).all(|w| w[1] - w[0] == 1.0), "{:?}", o.windows(2).position(|w| w[1] - w[0] != 1.0));
     }

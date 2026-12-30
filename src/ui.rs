@@ -554,8 +554,8 @@ pub fn next(tab: usize, pick: usize, by: i32) -> usize {
     let n = r.len() as i32 + 1; let at = if pick == SIZE { 0 } else { pick as i32 + 1 }; match (at + by).rem_euclid(n) { 0 => SIZE, k => k as usize - 1 }
 }
 /// The groups of the settings as the menu and the pages call them.
-pub const NAMES: [&str; 7] = ["3D SOUND", "EQ", "TONE", "SPEED", "STEREO", "LOUDNESS", "SETTINGS"];
-pub const TABS: [&str; 7] = ["3D", "EQ", "TONE", "SPEED", "EARS", "LEVEL", "SCREEN"];
+pub const NAMES: [&str; 8] = ["3D SOUND", "EQ", "TONE", "SPEED", "STEREO", "LOUDNESS", "SETTINGS", "SONG CHANGE"];
+pub const TABS: [&str; 8] = ["3D", "EQ", "TONE", "SPEED", "EARS", "LEVEL", "SCREEN", "NEXT"];
 /// The settings of a tab, by number.
 pub fn tab_rows(tab: usize) -> std::ops::Range<usize> { let a = SET.iter().position(|s| s.group == TABS[tab]).unwrap_or(0); a..a + SET.iter().filter(|s| s.group == TABS[tab]).count() }
 /// A choice as a text of fixed cells: the number before the unit, so that both stay in their place.
@@ -613,6 +613,10 @@ pub fn settings(c: &mut Canvas, i: Ink, s: &Sets, mix: &crate::mind::Mix, tab: u
             c.right(&F.t14, t2, 306, t, k);
         }
         y += step;
+    }
+    if TABS[tab] == "NEXT" {
+        let t = if pick == Id::Trim as usize { ["Cuts silence where a song starts or ends,", "if it is long. Never in the middle."] } else { ["The next song fades in as this one ends.", "Off: one right after the other."] };
+        for (k, t) in t.iter().enumerate() { c.text(&F.j10, t, 12, 104 + k as i32 * 14, i.accent); }
     }
     if TABS[tab] == "SCREEN" {
         if pick == Id::Wire as usize { keys(c, 149, &[("ENTER", "set up")], &[]); c.right(&F.j10, "uses the mic, keeps no sound", 311, 152, i.accent); }
@@ -831,6 +835,21 @@ pub fn headset(c: &mut Canvas, i: Ink, s: Option<&crate::wire::Setup>, on: bool)
     }
     if one { c.mid(&F.j10, "press twice: next song, three times: back", 160.0, 125, i.accent); } else if !s.note.is_empty() { c.mid(&F.j10, s.note, 160.0, 125, LIT); }
     if s.done() { keys(c, 149, &[("ENTER", "done")], &[]); } else if s.step > 0 { keys(c, 149, &[("ENTER", "it has none")], &[]); }
+}
+/// The correction for the user's headphones: which one is on, and all there are.
+pub fn phones(c: &mut Canvas, i: Ink, p: &crate::phones::Phones) {
+    c.px.fill(BLACK); c.rect(4, 26, 312, 1, TEXT); let n = p.rows.len();
+    let x = c.text(&F.j10, "HEADPHONES", 8, 8, i.accent) + 10; let place = if n > 0 { format!("{} of {n}", p.pick + 1) } else { String::new() }; c.right(&F.j10, &place, 311, 8, i.accent);
+    let end = 301 - F.j10.width("0000 of 0000"); let mut w = p.words.as_str(); while F.t16.width(w) > end - x - 6 { w = &w[1..]; }
+    let e = if w.is_empty() { x - 2 } else { c.text(&F.t16, w, x, 7, TEXT) + w.ends_with(' ') as i32 }; if p.seek { c.rect(e + 2, 5, 2, 15, LIT); if w.is_empty() { c.text(&F.j10, "type the name", e + 10, 8, TEXT); } }
+    let first = p.pick.saturating_sub(2).min(n.saturating_sub(5));
+    for k in first..(first + 5).min(n) {
+        let y = 29 + (k - first) as i32 * 21; if k == p.pick { let (g, d) = i.glide(if n > 5 { 0 } else { 21 }); rim(c, 4, y + g, 301, 20, 5.0, 0.0, d); }
+        let on = p.is_on(k); if on { dotted(c, &STAR, 12, y + 5, LIT); } c.text(&F.t14, &F.t14.fit(&F.clean(p.name(k)), 297 - 28), 28, y + 5, if on { LIT } else { TEXT });
+    }
+    if n > 0 { c.rect(313, 31, 1, 100, TEXT); c.rr(311.0, 31.0 + 86.0 * p.pick as f32 / (n - 1).max(1) as f32, 5.0, 14.0, 2.0, LIT); } else { c.mid(&F.t14, "Not in the list", 160.0, 76, TEXT); }
+    let t = if n == 0 { "Try fewer letters, or only the number" } else if p.is_on(p.pick) && p.on.is_some() { "On. ENTER turns it off, to hear the difference" } else { "Evens out the sound of your headphones" }; c.text(&F.j10, &F.j10.fit(t, 303), 8, 137, i.accent);
+    let mut k = vec![]; if n > 0 { k.push(("ENTER", if p.is_on(p.pick) && p.on.is_some() { "off" } else { "use" })); } if !p.seek { k.push(("G", "find")); } keys(c, 151, &k, &[("ESC", if p.seek || p.found() { "all" } else { "back" })]);
 }
 pub fn radio(c: &mut Canvas, i: Ink, r: &crate::station::Radio, plays: &str) {
     c.px.fill(BLACK); c.rect(4, 26, 312, 1, TEXT); let n = r.rows.len();

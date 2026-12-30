@@ -102,7 +102,9 @@ impl Screen {
         Ok(Screen { mem: mem.cast(), fd, stride, off, last: vec![0; (W * H) as usize], now: vec![0; (W * H) as usize], all: true, free_at: Instant::now() })
     }
     /// Sends the rows that changed. `wait` returns once the panel is ready for more.
-    pub fn show(&mut self, cv: &Canvas) -> bool {
+    /// While another app is in front nothing is sent, and then the whole screen.
+    pub fn show(&mut self, cv: &Canvas) -> bool { crate::link::LINK.draw(|| self.send(cv)).unwrap_or_else(|| { self.all = true; false }) }
+    fn send(&mut self, cv: &Canvas) -> bool {
         let w = W as usize;
         for (i, o) in self.now.iter_mut().enumerate() { *o = to565(cv.px[i]); }
         let same = |s: &Screen, y: usize| !s.all && s.last[y * w..(y + 1) * w] == s.now[y * w..(y + 1) * w];

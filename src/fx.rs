@@ -43,6 +43,8 @@ sets! {
     Dark "dark" "Screen off after" 0 4 1 3 "never|15 s|30 s|1 min|5 min" "SCREEN";
     Saver "saver" "Battery saver" 0 1 1 1 "off|on" "SCREEN";
     Wire "wire" "Headset button" 0 1 1 0 "off|on" "SCREEN";
+    Blend "blend" "Fade songs" 0 12 1 4 "s" "NEXT";
+    Trim "trim" "Skip silence" 0 1 1 1 "off|on" "NEXT";
 }
 pub const N: usize = SET.len();
 const FREQ: [f32; 10] = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
@@ -79,6 +81,7 @@ impl Sets {
     pub fn shown(&self, i: usize) -> String {
         let (s, v) = (&SET[i], self.raw(i));
         if s.unit.contains('|') { return s.unit.split('|').nth((v - s.min) as usize).unwrap_or("?").into(); }
+        if i == Id::Blend as usize && v == 0 { return "off".into(); }
         if i == Id::Balance as usize { return match v { 0 => "middle".into(), v if v > 0 => format!("right {v}%"), v => format!("left {}%", -v) }; }
         format!("{}{v}{}{}", if s.min < 0 && v > 0 { "+" } else { "" }, if s.unit == "%" { "" } else { " " }, s.unit)
     }
@@ -108,7 +111,7 @@ pub const WHOLE: [Whole; 9] = [
     Whole { name: "LATE NIGHT", says: "clear when it is quiet", mode: 0, size: 2, set: &[(Id::Preset, 8), (Id::Night, 60), (Id::Even, 1), (Id::Cross, 40), (Id::Gain, 8)] },
 ];
 type State = ([i32; N], u32, u32);
-fn screen(i: usize) -> bool { SET[i].group == "SCREEN" }
+fn screen(i: usize) -> bool { matches!(SET[i].group, "SCREEN" | "NEXT") }
 /// Which whole preset is on: 0 is none. `own`: how it sounded before, and will again after the last one.
 pub struct Presets { pub at: usize, own: State, now: State }
 impl Presets {
@@ -147,10 +150,10 @@ size {}
 }
 
 #[derive(Clone, Copy, Default)]
-struct Bi { c: [f32; 5], z: [[f32; 2]; 2] }
+pub struct Bi { c: [f32; 5], z: [[f32; 2]; 2] }
 impl Bi {
     /// 0 bell, 1 low shelf, 2 high shelf.
-    fn set(&mut self, kind: u8, f: f32, q: f32, db: f32) {
+    pub fn set(&mut self, kind: u8, f: f32, q: f32, db: f32) {
         let (a, w) = (10f32.powf(db / 40.0), std::f32::consts::TAU * f / 48000.0);
         let (sn, cs) = w.sin_cos(); let al = sn / (2.0 * q);
         let (b0, b1, b2, a0, a1, a2) = if kind == 0 { (1.0 + al * a, -2.0 * cs, 1.0 - al * a, 1.0 + al / a, -2.0 * cs, 1.0 - al / a) } else {
@@ -160,8 +163,10 @@ impl Bi {
         };
         self.c = [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0];
     }
+    #[cfg(test)]
+    pub fn poles(&self) -> [f32; 2] { [self.c[3], self.c[4]] }
     /// A whole block, both sides side by side: the chip does the two in one step.
-    fn go(&mut self, x: &mut Block) {
+    pub fn go(&mut self, x: &mut Block) {
         let c = self.c; let [mut p, mut q] = self.z;
         for v in x.iter_mut() {
             let y: [f32; 2] = std::array::from_fn(|e| c[0] * v[e] + p[e]);
@@ -172,7 +177,7 @@ impl Bi {
         self.z = [p, q];
     }
 }
-type Block = [[f32; 2]; B];
+pub type Block = [[f32; 2]; B];
 /// Moves towards its setting a little every block, so nothing clicks.
 fn near(now: &mut f32, to: f32) -> bool { if (*now - to).abs() < 0.01 { let c = *now != to; *now = to; c } else { *now += (to - *now) * 0.25; true } }
 
