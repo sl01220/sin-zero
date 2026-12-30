@@ -43,6 +43,7 @@ sets! {
     Dark "dark" "Screen off after" 0 4 1 3 "never|15 s|30 s|1 min|5 min" "SCREEN";
     Saver "saver" "Battery saver" 0 1 1 1 "off|on" "SCREEN";
     Wire "wire" "Headset button" 0 1 1 0 "off|on" "SCREEN";
+    Stay "stay" "Play after leaving" 0 1 1 1 "off|on" "SCREEN";
     Blend "blend" "Fade songs" 0 12 1 4 "s" "NEXT";
     Trim "trim" "Skip silence" 0 1 1 1 "off|on" "NEXT";
 }

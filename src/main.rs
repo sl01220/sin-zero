@@ -128,7 +128,7 @@ fn main() {
     }
     let _ = std::fs::create_dir_all(&keep);
     let die = |m: &str| -> ! { eprintln!("sin-zero: {m}"); std::process::exit(1) };
-    if args.len() < 3 { app(sh, &home, &keep, args.get(1).is_some_and(|a| a == "--endless")); return; }
+    if args.len() < 3 { link::LINK.door(&home.to_string_lossy()); app(sh, &home, &keep, args.get(1).is_some_and(|a| a == "--endless")); return; }
     let Library { songs, .. } = library(&home, &keep, &AtomicU32::new(0));
     if songs.len() == 0 { die("no music in ~/Music"); }
     if args.len() == 5 && args[1] == "--steady" {
@@ -472,14 +472,20 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
     let named = |s: usize| known.lock().unwrap().get(key(s)).map(|k| k.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| title(songs.get(s)).to_string());
     // another app is in front: the music plays on
     let mut behind = false;
-    while !STOP.load(Relaxed) && !quit {
+    // since when it is silent there
+    let mut hush = Instant::now();
+    while !STOP.load(Relaxed) && (!quit || link::LINK.go()) {
+        quit = false;
+        link::LINK.stays(sh.playing.load(Relaxed) && sh.set.get(fx::Id::Stay) == 1);
+        // nobody can see it: paused for as long as the headset button works, it ends by itself
+        if !link::LINK.alone() || sh.playing.load(Relaxed) { hush = Instant::now(); } else if hush.elapsed().as_secs() >= 600 { break; }
         if link::LINK.behind() != behind {
             behind = !behind; eprintln!("{}", if behind { "behind another app" } else { "in front again" });
             if behind {
                 // the light belongs to the other app now
                 light.on(); (open, falling, waking, close, turn, glide, asked) = (None, None, None, None, None, None, None); slide.stop(); sh.test.store(0, Relaxed);
                 // SAFETY: ours, and used nowhere else.
-                unsafe { libc::close(kb); } kb = -1;
+                unsafe { libc::close(kb); } kb = -1; nav.forget(); sh.hush.store(0, Relaxed);
             } else {
                 kb = board_of().unwrap_or(-1); board = keys::Board::default(); (sc.all, shown) = (true, None); face.lost(); calm = Instant::now(); mixer.ask(Ask::Read);
             }
@@ -629,7 +635,7 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
                     slide.draw(&mut cv.px, dt);
                 }
                 shown = None;
-                c.draw(t, &mut cv.px); sh.hush.store(1000 - (c.volume(t) * 1000.0) as u32, Relaxed);
+                c.draw(t, &mut cv.px); sh.hush.store(if link::LINK.plays_on() { 0 } else { 1000 - (c.volume(t) * 1000.0) as u32 }, Relaxed);
                 quit = c.over(t);
                 if c.sure(t) { end = (end.0 + 1, end.1.max(if end.0 > 0 { dt } else { 0.0 })); }
             } else if let Some(t) = glide.filter(|_| player || hub) {
@@ -906,9 +912,9 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
     sh.stop.store(true, Relaxed);
     let _ = worker.join();
     drop(mixer);
-    if let Some(v) = before { set_volume(v); }
-    if mute != was_mute { set_mute(was_mute); }
-    cv.px.fill(BLACK); sc.show(&cv);
+    // left long ago: the volume is what was set since
+    if !link::LINK.alone() { if let Some(v) = before { set_volume(v); } if mute != was_mute { set_mute(was_mute); } }
+    cv.px.fill(BLACK); sc.show(&cv); link::LINK.home();
 }
 /// The looks in the file `look`. Older versions take a word they don't know for the ring, and so does this one.
 fn look_name(l: looks::Look) -> &'static str { match l { looks::Look::Ring => "ring", looks::Look::Disc => "disc", looks::Look::Lines => "lines", looks::Look::Cover => "cover" } }
@@ -1062,7 +1068,7 @@ fn shots(dir: &str, songs: &[String]) {
     ui::songs(&mut c, i, &ui::Songs { sort: "Most dynamic", rows: &r, pick: 6, playing: None, checked: 3, artist: "", folder: "phonk", shelf: "phonk", kind: ui::Kind::Folder, said: None, find: None, out: false, tops: &|_| String::new() }); save(&c, "x-songs-end");
     ui::songs(&mut c, i, &ui::Songs { sort: "Album order", rows: &r, pick: 0, playing: Some(1), checked: 9, artist: "", folder: "", shelf: "phonk", kind: ui::Kind::Folder, said: None, find: None, out: true, tops: &|_| String::new() }); save(&c, "songs-out");
     for (k, x) in [(Id::Warm, 50), (Id::Bass, 6), (Id::Treble, 2), (Id::Shine, 20), (Id::Width, 120), (Id::Cross, 30), (Id::Preset, 2), (Id::Speed, 90), (Id::Pitch, -3), (Id::Link, 0), (Id::Night, 40), (Id::Even, 1), (Id::Gain, 3)] { s.put(k as usize, x); }
-    for (n, t, k) in [("set-3d", 0, Id::Amount), ("set-eq", 1, Id::E8k), ("set-preset", 1, Id::Preset), ("set-tone", 2, Id::Warm), ("set-speed", 3, Id::Pitch), ("set-ears", 4, Id::Width), ("set-level", 5, Id::Gain), ("set-screen", 6, Id::Bright), ("set-accent", 6, Id::Accent), ("set-off", 6, Id::Dark), ("set-wire", 6, Id::Wire), ("set-blend", 7, Id::Blend), ("set-trim", 7, Id::Trim)] { ui::settings(&mut c, i, &s, &mind::Mix::default(), t, k as usize, 2, 1, if t == 6 { "menu" } else { "audio" }); save(&c, n); }
+    for (n, t, k) in [("set-3d", 0, Id::Amount), ("set-eq", 1, Id::E8k), ("set-preset", 1, Id::Preset), ("set-tone", 2, Id::Warm), ("set-speed", 3, Id::Pitch), ("set-ears", 4, Id::Width), ("set-level", 5, Id::Gain), ("set-screen", 6, Id::Bright), ("set-accent", 6, Id::Accent), ("set-off", 6, Id::Dark), ("set-wire", 6, Id::Wire), ("set-stay", 6, Id::Stay), ("set-blend", 7, Id::Blend), ("set-trim", 7, Id::Trim)] { ui::settings(&mut c, i, &s, &mind::Mix::default(), t, k as usize, 2, 1, if t == 6 { "menu" } else { "audio" }); save(&c, n); }
     for (n, s, on) in [("headset-plug", wire::Setup::show(0, [0; 3], None, ""), false), ("headset-middle", wire::Setup::show(0, [0; 3], None, ""), true), ("headset-other", wire::Setup::show(0, [0; 3], None, "Trying the other kind of plug"), true), ("headset-half", wire::Setup::show(1, [0, 15755, 0], Some(1), ""), true), ("headset-same", wire::Setup::show(2, [0, 15755, 0], None, "Same as one before. Try the other one"), true), ("headset-done", wire::Setup::show(3, [15310, 15755, 12010], None, ""), true), ("headset-one", wire::Setup::show(3, [0, 15755, 0], None, ""), true)] { ui::headset(&mut c, i, Some(&s), on); save(&c, n); }
     let mut p = phones::Phones::default(); p.open(); ui::phones(&mut c, i, &p); save(&c, "phones"); p.key(34); ui::phones(&mut c, i, &p); save(&c, "phones-find"); for k in [31, 24, 49, 21, 57, 17, 35] { p.key(k); } ui::phones(&mut c, i, &p); save(&c, "phones-typed"); p.key(108); p.key(108); p.key(28); ui::phones(&mut c, i, &p); save(&c, "phones-on"); p.key(1); ui::phones(&mut c, i, &p); save(&c, "phones-used"); p.key(34); for k in [44, 44, 16] { p.key(k); } ui::phones(&mut c, i, &p); save(&c, "phones-none");
     let t = |pick, on, hz, stage| ui::Testing { pick, on, hz, stage, low: 24, high: 17800, speaker: pick == 1, loud: pick != 3 };

@@ -581,7 +581,7 @@ pub fn unused(m: &crate::mind::Mix, mode: usize, id: usize) -> Option<&'static s
 pub fn settings(c: &mut Canvas, i: Ink, s: &Sets, mix: &crate::mind::Mix, tab: usize, pick: usize, mode: usize, size: usize, up: &str) {
     if TABS[tab] == "EQ" { eq(c, i, s, pick, up); return; }
     title(c, i, NAMES[tab], &[("ESC", up), ("R", "normal")]);
-    let rows = tab_rows(tab); let few = rows.len() < 5; let step = if few { 28 } else { 23 };
+    let rows = tab_rows(tab); let few = rows.len() < 5; let step = if few { 28 } else if rows.len() > 5 { 19 } else { 23 };
     let mut y = 30;
     if tab == 0 {
         for (k, n) in ["OFF", "ROOM", "SPIN"].iter().enumerate() {
@@ -620,6 +620,7 @@ pub fn settings(c: &mut Canvas, i: Ink, s: &Sets, mix: &crate::mind::Mix, tab: u
     }
     if TABS[tab] == "SCREEN" {
         if pick == Id::Wire as usize { keys(c, 149, &[("ENTER", "set up")], &[]); c.right(&F.j10, "uses the mic, keeps no sound", 311, 152, i.accent); }
+        if pick == Id::Stay as usize { c.text(&F.j10, "hold ESC while a song plays: it plays on", 12, 152, i.accent); }
         if pick == Id::Dark as usize { keys(c, 149, &[], &[("O", "off now")]); }
         if pick == Id::Saver as usize { c.right(&F.j10, "unused Wi-Fi, Bluetooth rest in the dark", 311, 152, i.accent); }
         if pick == Id::Bright as usize { c.right(&F.j10, "for the whole CPZ", 311, 152, i.accent); } else if pick == Id::Accent as usize { c.right(&F.j10, "for this app", 311, 152, i.accent); }

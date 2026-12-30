@@ -146,6 +146,8 @@ impl Nav {
     pub fn ink(&self, s: &Sets) -> Ink { Ink { accent: ACCENTS[s.get(Id::Accent) as usize % ACCENTS.len()].1, part: (1.0 - self.moved / PART).max(0.0), way: self.way } }
     /// Esc is down.
     pub fn leaving(&self) -> bool { self.esc.is_some() }
+    /// The keys held now are let go somewhere else.
+    pub fn forget(&mut self) { (self.esc, self.tabbed) = (None, None); }
     /// The player says how to close the app.
     pub fn hint(&self) -> bool { self.hint < 1.6 }
     /// The player shows its keys for a moment, once, when the app starts.
