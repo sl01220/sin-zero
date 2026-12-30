@@ -12,7 +12,7 @@ use crate::tone::TESTS;
 use crate::ui::{self, Ink, NAMES, PART, SHIFT, SIZE, Slide, TABS, line, next, silent, tab_rows, unused};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Page { Player, Menu, Songs, /** A name for a playlist is typed. */ Name, Settings, Tests, Endless, Help, Credits }
+pub enum Page { Player, Menu, Songs, /** A name for a playlist is typed. */ Name, /** Internet radio. */ Radio, Settings, /** The buttons of a headset are shown to the app. */ Headset, Tests, Endless, Help, Credits }
 /// What the app has to do. Settings and the ENDLESS mixer are changed right here, as both can be changed by anyone.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Do {
@@ -45,6 +45,10 @@ pub enum Do {
     Test(usize), Stop, Heard, Tone(i32),
     /// Start a program of ENDLESS, or go back to the songs.
     Mind(usize), Songs,
+    /// A key in the search of the radio, which knows its stations itself; and one in its list: 28 play, 14 save, 34 search, 1 back, 103 up, 108 down.
+    Tune(u16), Station(u16),
+    /// The button that the setup of the headset asks for is not there; or it is done.
+    Headset,
     /// Show the intro of the very first start once more.
     Intro }
 /// What the keys need to know.
@@ -73,7 +77,7 @@ const SAY: f32 = 2.5;
 const SEARCH: u16 = 34;
 /// The main menu and its folders. BACK stands last, and as the wheel has no end that is right above the first name.
 pub const MENUS: [&[(&str, To)]; 2] = [
-    &[("SONGS", To::Folder(SHELF)), ("ENDLESS", To::Page(Page::Endless)), ("AUDIO", To::Folder(1)), (NAMES[6], To::Tab(6)), ("HELP", To::Page(Page::Help)), ("CREDITS", To::Page(Page::Credits))],
+    &[("SONGS", To::Folder(SHELF)), ("ENDLESS", To::Page(Page::Endless)), ("RADIO", To::Page(Page::Radio)), ("AUDIO", To::Folder(1)), (NAMES[6], To::Tab(6)), ("HELP", To::Page(Page::Help)), ("CREDITS", To::Page(Page::Credits))],
     &[(NAMES[1], To::Tab(1)), (NAMES[0], To::Tab(0)), (NAMES[2], To::Tab(2)), (NAMES[3], To::Tab(3)), (NAMES[5], To::Tab(5)), (NAMES[4], To::Tab(4)), ("SOUND TESTS", To::Page(Page::Tests)), ("BACK", To::Back)]];
 /// The folder and the place an entry has.
 fn find(to: To) -> Option<(usize, usize)> { MENUS.iter().enumerate().find_map(|(f, m)| Some((f, m.iter().position(|e| e.1 == to)?))) }
@@ -123,7 +127,7 @@ pub struct Nav { /** The credits show the address for donations. */ pub coin: bo
     pub folder: usize, gone: Option<(usize, usize, i32, f32)>,
     /// The page was opened from the menu, so Esc goes back there. How long Tab has been down.
     inner: bool, tabbed: Option<f32>,
-    pub look: Look, pub tab: usize, /** The picked setting of each tab, by its number. */ picks: [usize; TABS.len()], pub song: usize, /** The folder in the list of songs, 0 for all of them. */ pub shelf: usize, /** The number that is being typed. */ pub dial: Dial, /** On the row above the songs, which leads back to the folders. */ out: bool, pub find: Find, pub test: usize, pub row: usize, /** The program picked last on ENDLESS, and its sliders on their way. */ card: usize, pub slide: Slide,
+    pub look: Look, pub tab: usize, /** The picked setting of each tab, by its number. */ picks: [usize; TABS.len()], pub song: usize, /** The folder in the list of songs, 0 for all of them. */ pub shelf: usize, /** The number that is being typed. */ pub dial: Dial, /** On the row above the songs, which leads back to the folders. */ out: bool, pub find: Find, /** The search of the radio is open; its list shows what one found. */ pub tune: bool, pub found: bool, pub test: usize, pub row: usize, /** The program picked last on ENDLESS, and its sliders on their way. */ card: usize, pub slide: Slide,
     /// The light is off. The app switches it.
     pub dark: bool,
     /** Seconds since the app started, since something was picked, since any key. */ pub born: f32, moved: f32, idle: f32,
@@ -133,7 +137,7 @@ pub struct Nav { /** The credits show the address for donations. */ pub coin: bo
     folders: usize, pub adding: Option<usize>, pub naming: Naming, pub window: Option<Window>,
     /// Backspace was pressed once, on this place; what just happened. And for how long both have been there.
     ask: Option<(usize, f32)>, said: Option<(String, f32)> }
-impl Default for Nav { fn default() -> Nav { Nav { coin: false, page: Page::Player, wheel: 0, turn: 0.0, folder: 0, gone: None, inner: false, tabbed: None, look: Look::Ring, tab: 0, picks: std::array::from_fn(|t| tab_rows(t).start), song: 0, shelf: 0, dial: Dial::default(), out: false, find: Find::default(), test: 0, row: 0, card: 0, slide: Slide::default(), dark: false, born: 0.0, moved: 9.0, idle: 0.0, esc: None, hint: 9.0, way: 0, folders: 1, adding: None, naming: Naming { words: String::new(), why: Why::New, wrong: "" }, window: None, ask: None, said: None } } }
+impl Default for Nav { fn default() -> Nav { Nav { tune: false, found: false, coin: false, page: Page::Player, wheel: 0, turn: 0.0, folder: 0, gone: None, inner: false, tabbed: None, look: Look::Ring, tab: 0, picks: std::array::from_fn(|t| tab_rows(t).start), song: 0, shelf: 0, dial: Dial::default(), out: false, find: Find::default(), test: 0, row: 0, card: 0, slide: Slide::default(), dark: false, born: 0.0, moved: 9.0, idle: 0.0, esc: None, hint: 9.0, way: 0, folders: 1, adding: None, naming: Naming { words: String::new(), why: Why::New, wrong: "" }, window: None, ask: None, said: None } } }
 impl Nav {
     /// The number of the picked setting.
     pub fn pick(&self) -> usize { self.picks[self.tab] }
@@ -163,13 +167,15 @@ impl Nav {
         use std::hash::{Hash, Hasher}; let mut h = std::hash::DefaultHasher::new();
         format!("{:?}", (self.page, self.folder, self.wheel, self.shelf, self.song, self.tab, self.look, self.test, self.dark, (self.out, self.coin), self.picks)).hash(&mut h); (self.row, self.card, self.dial.text(), self.dial.open(), self.find.on, self.find.pick, (self.hint == 0.0, self.esc.is_some(), self.tabbed.is_some()), (self.window.as_ref().map(|w| w.pick), self.adding, self.ask.map(|a| a.0), &self.naming.words, self.naming.wrong)).hash(&mut h); h.finish()
     }
-    pub fn go(&mut self, p: Page) { self.coin = false; self.find = Find::default(); self.out = false; (self.window, self.adding, self.ask, self.said) = (None, None, None, None); if self.page != p { self.page = p; self.moved = 9.0; self.dial = Dial::default(); } self.inner = false; self.turn = 0.0; self.gone = None; }
+    pub fn go(&mut self, p: Page) { self.coin = false; self.find = Find::default(); (self.out, self.tune) = (false, false); (self.window, self.adding, self.ask, self.said) = (None, None, None, None); if self.page != p { self.page = p; self.moved = 9.0; self.dial = Dial::default(); } self.inner = false; self.turn = 0.0; self.gone = None; }
     /// One step back: to the menu if the page came from there, or else to the player.
     fn back(&mut self) { if self.inner { self.menu(); } else { self.go(Page::Player); } }
+    /// To the setup of the headset or back from it: the settings stay as they were.
+    pub fn beside(&mut self, p: Page) { let inner = self.inner; self.go(p); self.inner = inner; }
     /// The menu stands at the page that was open. From the player it is the main menu, where it was last.
     fn menu(&mut self) {
         if self.page == Page::Songs { if let Some(s) = self.adding { self.shelf = s; } if !(self.find.on && self.find.home) { (self.folder, self.wheel) = self.seat(self.shelf); } return self.go(Page::Menu); }
-        let to = if self.page == Page::Settings { To::Tab(self.tab) } else { To::Page(self.page) };
+        let to = if matches!(self.page, Page::Settings | Page::Headset) { To::Tab(self.tab) } else { To::Page(self.page) };
         if let Some((f, i)) = find(to) { (self.folder, self.wheel) = (f, i); } else if self.folder > 0 { (self.folder, self.wheel) = (0, self.above()); } self.go(Page::Menu);
     }
     /// The place of the open folder in the main menu.
@@ -196,7 +202,7 @@ impl Nav {
     /// How many names the wheel has.
     fn size(&self, now: &Now) -> usize { if self.folder == SHELF { now.shelves.list.len() + 2 } else if self.folder == LISTS { now.shelves.lists.len() + 2 } else { MENUS[self.folder].len() } }
     /// Letters go into the search, so no key does its usual job.
-    pub fn typing(&self) -> bool { self.page == Page::Songs && self.find.on || self.page == Page::Name }
+    pub fn typing(&self) -> bool { match self.page { Page::Songs => self.find.on, Page::Radio => self.tune, p => p == Page::Name } }
     /// The place in the list of the picked song. None: the search finds nothing, or the way back is picked.
     pub fn at(&self) -> Option<usize> { if self.find.on { self.find.at() } else { (!self.out).then_some(self.song) } }
     /// The row ".." is picked: the way back to the folders. It is none of the songs.
@@ -280,6 +286,11 @@ impl Nav {
         if self.dark { self.dark = false; if matches!(raw, 25 | 49) || self.page != Page::Player || self.window.is_some() || !matches!(code, SPACE | BACK | NEXT | UP | DOWN | MUTE | QUIET | LOUD) { return Do::Nothing; } }
         if self.typing() && !matches!(code, ESC | TAB) {
             if self.page == Page::Name { return self.letter(raw, held, now); }
+            if self.page == Page::Radio {
+                if held && raw != 14 || raw == 0 { return Do::Nothing; } self.moved = 9.0;
+                // Enter searches; an arrow goes back into the list
+                self.tune = !matches!(raw, 28 | 96 | 103 | 108); return if matches!(raw, 103 | 108) { self.moved = 0.0; Do::Station(raw) } else { Do::Tune(raw) };
+            }
             match raw {
                 103 | 108 => { let (from, by) = (self.find.pick, if raw == 103 { -1 } else { 1 }); self.find.go(by); self.step(from, self.find.pick); }
                 28 | 96 if !held => if let Some(i) = self.find.at() { if self.adding.is_some() { return Do::Put(i); } self.go(Page::Player); return Do::Pick(i); },
@@ -330,6 +341,16 @@ impl Nav {
                     _ if wide => Do::Tone(way), BACK => Do::Skip(-1), NEXT => Do::Skip(1), _ => Do::Nothing };
             }
             Page::Name => { if code == ESC { self.unname(); } return Do::Nothing; }
+            Page::Radio => match code {
+                ESC if self.tune => { self.tune = false; return Do::Tune(ESC); }
+                ESC if self.found => { self.moved = 9.0; return Do::Station(ESC); }
+                ESC => { self.back(); return Do::Nothing; }
+                SEARCH => { (self.tune, self.moved) = (true, 9.0); return Do::Station(SEARCH); }
+                ENTER | 14 => return Do::Station(code),
+                _ if tall => { self.moved = 0.0; return Do::Station(code); }
+                _ if wide => return Do::Nothing,
+                _ => {}
+            },
             Page::Songs => match code {
                 // back from all songs to the playlist they were added to
                 ESC if self.adding.is_some() => { self.shelf = self.adding.take().unwrap_or(0); self.find = Find::default(); return Do::Shelf; }
@@ -347,7 +368,9 @@ impl Nav {
                 _ if wide => { if held || now.songs == 0 { return Do::Nothing; } self.out = false; self.song = 0; self.moved = 0.0; return Do::Sort(way); }
                 _ => {}
             },
+            Page::Headset => return match code { ESC => { self.beside(Page::Settings); Do::Nothing } ENTER => Do::Headset, _ => Do::Nothing },
             Page::Settings => match code {
+                ENTER if self.pick() == Id::Wire as usize => { self.beside(Page::Headset); return Do::Nothing; }
                 ESC => { self.back(); return Do::Nothing; }
                 19 => { let p = self.pick(); if p == SIZE { self.moved = 0.0; return Do::Size(0); } if p == Id::Bright as usize { now.set.put(p, now.bright); } else { now.set.reset(p); } self.moved = 0.0; return Do::Nothing; }
                 _ if way != 0 => {
@@ -439,7 +462,7 @@ impl Nav {
     }
 }
 /// Where a page lies around the player: songs left, settings right, ENDLESS below, the tests and the help above.
-fn place(p: Page) -> (i32, i32) { match p { Page::Name => (0, 1), Page::Menu | Page::Player => (0, 0), Page::Songs => (-1, 0), Page::Settings => (1, 0), Page::Endless => (0, 1), Page::Tests | Page::Help | Page::Credits => (0, -1) } }
+fn place(p: Page) -> (i32, i32) { match p { Page::Name | Page::Radio => (0, 1), Page::Menu | Page::Player => (0, 0), Page::Songs => (-1, 0), Page::Settings => (1, 0), Page::Headset => (2, 0), Page::Endless => (0, 1), Page::Tests | Page::Help | Page::Credits => (0, -1) } }
 /// The way from one page to the next.
 pub fn way(from: Page, to: Page) -> (i32, i32) {
     // what the menu opens comes from the right, where its names are
@@ -481,6 +504,29 @@ mod tests {
         a.keys(&[UP, ENTER, ENTER, UP, UP]); assert!(a.n.out()); a.key(ENTER); assert_eq!(a.at(), (Page::Menu, LISTS, 0)); a.keys(&[ENTER, TAB]); assert_eq!(a.at(), (Page::Menu, LISTS, 0));
         // G searches all songs and comes back to the same place; L opens the list that plays
         assert_eq!(a.key(G), Do::Shelf); assert!(a.n.typing() && a.n.shelf == 0); a.key(ESC); assert_eq!(a.at(), (Page::Menu, LISTS, 0)); let mut a = App::new("/p"); a.key(38); assert_eq!((a.n.page, a.n.shelf, a.n.song), (Page::Songs, 3, 1)); a.key(38); assert_eq!(a.n.page, Page::Player);
+    }
+    #[test]
+    fn the_radio_page_is_a_list_with_a_search() {
+        let mut a = App::new(""); a.keys(&[TAB, DOWN, DOWN]); assert_eq!(a.key(ENTER), Do::Nothing); assert!(a.n.page == Page::Radio && !a.n.typing());
+        // in the list the keys do what they do everywhere, F and X move, Enter plays, DEL saves; held, only the way goes on
+        assert_eq!(a.keys(&[33, 45, 103, 108, ENTER, RUB, 16, 18, 31, 30]), [Do::Station(103), Do::Station(108), Do::Station(103), Do::Station(108), Do::Station(28), Do::Station(14), Do::Play, Do::Skip(1), Do::Volume(-1), Do::Mute]);
+        assert_eq!([ENTER, RUB, 108].map(|k| a.with(|n, now| n.key(k, true, now))), [Do::Nothing, Do::Nothing, Do::Station(108)]);
+        // G opens the search: letters, digits and Space are typed, and no key does its usual work
+        assert_eq!(a.key(G), Do::Station(G)); assert!(a.n.typing()); assert_eq!(a.keys(&[57, 16, 21, 24, 2, UP, RUB]), [57, 16, 21, 24, 2, UP, RUB].map(Do::Tune)); assert!(a.n.page == Page::Radio && !a.n.dark);
+        assert_eq!([ENTER, 30, RUB, 0].map(|k| a.with(|n, now| n.key(k, true, now))), [Do::Nothing, Do::Nothing, Do::Tune(RUB), Do::Nothing]);
+        // Enter searches and Esc gives up, both end in the list, and so does an arrow
+        assert_eq!(a.key(ENTER), Do::Tune(ENTER)); assert!(!a.n.typing()); a.key(G); assert_eq!(a.key(ESC), Do::Tune(1)); assert!(!a.n.typing() && a.n.page == Page::Radio); a.key(G); assert_eq!(a.key(108), Do::Station(108)); assert!(!a.n.typing());
+        // Esc goes from what was found to the first list, and then to its place in the menu
+        a.n.found = true; assert_eq!(a.key(ESC), Do::Station(1)); assert_eq!(a.n.page, Page::Radio); a.n.found = false; assert_eq!(a.key(ESC), Do::Nothing); assert_eq!(a.at(), (Page::Menu, 0, 2)); assert_eq!(way(Page::Radio, Page::Player), (0, -1));
+        // Tab opens the menu from the search too, and the search is closed when the page comes back
+        a.key(ENTER); a.key(G); a.key(TAB); assert_eq!(a.n.page, Page::Menu); a.key(ENTER); assert!(a.n.page == Page::Radio && !a.n.typing());
+    }
+    #[test]
+    fn the_headset_is_set_up_from_its_setting() {
+        let mut a = App::new(""); a.keys(&[TAB, DOWN, DOWN, DOWN, DOWN, ENTER]); assert_eq!(a.n.page, Page::Settings); assert_eq!(a.key(ENTER), Do::Nothing); assert_eq!(a.n.page, Page::Settings);
+        a.keys(&[DOWN; 4]); assert_eq!(a.n.pick(), Id::Wire as usize); a.key(ENTER); assert_eq!(a.n.page, Page::Headset); assert_eq!([a.key(16), a.key(ENTER)], [Do::Nothing, Do::Headset]);
+        // back to the same setting, and from there to the menu
+        a.key(ESC); assert_eq!((a.n.page, a.n.pick()), (Page::Settings, Id::Wire as usize)); a.key(ENTER); a.key(TAB); assert_eq!(a.at(), (Page::Menu, 0, 4)); a.keys(&[ENTER, ENTER, ESC, ESC]); assert_eq!(a.at(), (Page::Menu, 0, 4));
     }
     #[test]
     fn a_name_is_typed() {

@@ -36,7 +36,7 @@ fn read(b: &[u8], root: &str) -> Vec<Entry> {
     all
 }
 /// Beside the old file first, and on the card for sure before it takes its place: whenever the power goes, one of them is whole.
-fn put(file: &Path, b: &[u8]) -> std::io::Result<()> {
+pub fn put(file: &Path, b: &[u8]) -> std::io::Result<()> {
     use std::io::Write; if let Some(d) = file.parent() { std::fs::create_dir_all(d)?; }
     let new = file.with_extension("new"); let mut f = std::fs::File::create(&new)?; f.write_all(b)?; f.sync_all()?; std::fs::rename(&new, file)?;
     if let Some(d) = file.parent().and_then(|d| std::fs::File::open(d).ok()) { let _ = d.sync_all(); } Ok(())

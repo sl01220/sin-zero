@@ -42,6 +42,7 @@ sets! {
     Accent "accent" "Accent" 0 5 1 3 "red|green|blue|cyan|magenta|yellow" "SCREEN";
     Dark "dark" "Screen off after" 0 4 1 3 "never|15 s|30 s|1 min|5 min" "SCREEN";
     Saver "saver" "Battery saver" 0 1 1 1 "off|on" "SCREEN";
+    Wire "wire" "Headset button" 0 1 1 0 "off|on" "SCREEN";
 }
 pub const N: usize = SET.len();
 const FREQ: [f32; 10] = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
@@ -159,12 +160,16 @@ impl Bi {
         };
         self.c = [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0];
     }
-    fn go(&mut self, e: usize, x: f32) -> f32 {
-        let (c, z) = (&self.c, &mut self.z[e]);
-        let y = c[0] * x + z[0];
-        z[0] = c[1] * x - c[3] * y + z[1];
-        z[1] = c[2] * x - c[4] * y;
-        y
+    /// A whole block, both sides side by side: the chip does the two in one step.
+    fn go(&mut self, x: &mut Block) {
+        let c = self.c; let [mut p, mut q] = self.z;
+        for v in x.iter_mut() {
+            let y: [f32; 2] = std::array::from_fn(|e| c[0] * v[e] + p[e]);
+            p = std::array::from_fn(|e| c[1] * v[e] - c[3] * y[e] + q[e]);
+            q = std::array::from_fn(|e| c[2] * v[e] - c[4] * y[e]);
+            *v = y;
+        }
+        self.z = [p, q];
     }
 }
 type Block = [[f32; 2]; B];
@@ -185,16 +190,17 @@ impl Before {
         let mut w = self.width * 100.0; near(&mut w, s.get(Id::Width) as f32); let (w0, w1) = (self.width, w / 100.0); self.width = w1;
         let (p0, d, sh) = (self.pre, 1.0 + self.warm * 0.05, self.shine * 0.03); self.pre = pre;
         let on = s.get(Id::Even) == 1;
+        for (n, v) in x.iter_mut().enumerate() { let g = p0 + (pre - p0) * (n as f32 / B as f32); *v = [v[0] * g, v[1] * g]; }
+        for (q, db) in self.eq.iter_mut().zip(&self.db) { if *db != 0.0 { q.go(x); } }
         for (n, v) in x.iter_mut().enumerate() {
             let k = n as f32 / B as f32;
-            for e in 0..2 {
-                let mut y = v[e] * (p0 + (pre - p0) * k);
-                for (q, db) in self.eq.iter_mut().zip(&self.db) { if *db != 0.0 { y = q.go(e, y); } }
+            if self.warm > 0.0 || sh > 0.0 { for e in 0..2 {
+                let mut y = v[e];
                 // even overtones, like a tube: the curve leans to one side
                 if self.warm > 0.0 { let t = y * d + 0.15 * (d - 1.0) * y * y; y = t.tanh() / (1.0 + (d - 1.0) * 0.6); }
                 if sh > 0.0 { self.hp[e] += (y - self.hp[e]) * 0.4; let h = y - self.hp[e]; y += sh * (h * 6.0).tanh() * h.abs().sqrt() * 0.35; }
                 v[e] = y;
-            }
+            } }
             let (m, q) = ((v[0] + v[1]) / 2.0, (v[0] - v[1]) / 2.0 * (w0 + (w1 - w0) * k));
             *v = [m + q, m - q];
             // slow: a quiet song comes up, a loud one down

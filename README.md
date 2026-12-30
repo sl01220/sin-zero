@@ -17,7 +17,9 @@ A music player for the M5Stack CardputerZero, with 3D sound for headphones and e
 - **Ready-made sounds:** N goes through flat, slowed, nightcore, 8D, concert, bass, voice, old tape and late night.
 - **ENDLESS:** focus, lo-fi, calm and sleep music that is made while it plays, with rain, sea, noise and drums to mix in. The page says what research does and doesn't show about each one.
 - **YouTube:** press Y, type a song and Enter plays it. It needs Wi-Fi. Each time the page starts up it gets the newest [yt-dlp](https://github.com/yt-dlp/yt-dlp) from its own GitHub and checks it before use.
+- **Radio:** RADIO in the menu (Tab) has popular stations from all over the world. Press G and type a name, a genre or a country, and Enter searches. Enter plays, Del saves a station. Saved ones come first, and Del on the player saves too. It needs Wi-Fi. The lists and searches come from [radio-browser.info](https://www.radio-browser.info), which gets your search words and which station you play, and nothing about you; playing connects to the station itself. Radio is live: no jumping, no DJ, no speed or pitch. After a pause it goes on live.
 - **EQ and more:** bass, warmth, speed, pitch, stereo width, loudness, and sound tests from 20 Hz to 20 kHz.
+- **Headset buttons:** the buttons on headphones with a wire and a microphone work too. Under SCREEN in the menu, pick Headset button and press Enter: Sin Zero asks for each button twice and learns them. With three buttons they are back, play and next. With one, press once to play or pause, twice for the next song, three times for the one before. Both kinds of headset plugs work, it finds out which one it is. For this it watches the line of the microphone for the jump a button makes, and makes the microphone of the headset quieter while music plays. No sound is kept or sent.
 - **Battery saver:** with the screen off and no plug, unused Wi-Fi and Bluetooth rest until the screen comes back.
 
 ## Start
@@ -53,16 +55,16 @@ Press P, then turn the device.
 | ![Tone](docs/tone.png) | ![Sound tests](docs/tests.png) | ![Hearing range](docs/hearing.png) |
 | **Settings** | **All keys** | **Song number** |
 | ![Settings](docs/settings.png) | ![All keys](docs/help.png) | ![A song number being typed](docs/number.png) |
-| **Credits** | | |
-| ![Credits](docs/credits.png) | | |
+| **Credits** | **Radio** | |
+| ![Credits](docs/credits.png) | ![Radio stations](docs/radio.png) | |
 
 ## Keys
 
 | Key | Does |
 |---|---|
 | Q | play, pause |
-| W, E | song before, next song |
-| Del | on the player: add the song to a playlist, or take it out |
+| W, E | song before, next song; with the radio on: the station before, the next one |
+| Del | on the player: add the song to a playlist, or take it out; with the radio on: save the station, or remove it |
 | Z, C | 10 seconds back, forward |
 | S, D, A | quieter, louder, mute |
 | 0 to 9 | type the number of a song in its folder, Enter goes there at once |
@@ -77,6 +79,7 @@ Press P, then turn the device.
 | Del, twice | in a playlist: take the song out; on the name of a playlist in the menu: delete it, the songs stay |
 | R | on the name of a playlist in the menu: another name |
 | M | ENDLESS |
+| Tab, RADIO | F, X, Enter: choose and play; G: search; Del: save or remove the station; Esc: back |
 | Y | YouTube: search and play |
 | B or V | next look |
 | O | screen off |

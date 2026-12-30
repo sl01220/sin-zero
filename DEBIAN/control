@@ -1,8 +1,8 @@
 Package: sin-zero
-Version: 0.10.3
+Version: 0.13.0
 Architecture: arm64
 Maintainer: sl01220 <273751795+sl01220@users.noreply.github.com>
-Depends: ffmpeg, pulseaudio-utils, python3, ca-certificates
+Depends: ffmpeg, pulseaudio-utils, alsa-utils, python3, ca-certificates
 Section: APPLaunch
 Priority: optional
 Homepage: https://github.com/sl01220
@@ -11,4 +11,5 @@ Description: Music player with 3D sound for headphones
  three rooms, or walked around you. EQ, sound tests, and endless music that
  is made on the device: focus, lo-fi, calm and sleep, with rain or noise.
  Searches and streams YouTube with the newest yt-dlp.
+ Plays live radio stations, found with radio-browser.info.
  Rates every song for sound quality and for how well it suits 3D.

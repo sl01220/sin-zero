@@ -93,7 +93,7 @@ pub struct View { /** A whole preset is on; the music stops by itself. */ pub pr
     /// The time of day, and the battery: percent and charging. None: it can't be read, and is left out.
     pub time: (u8, u8), pub power: Option<(u8, bool)>, /** Where the light on the battery line is while it charges, 1 to RUN; 0: nowhere. */ pub run: u8,
     /// ENDLESS plays: minutes asked for on the stop timer, and seconds left of them.
-    pub endless: bool, pub timer: u32, pub left: u32, /** No sound at all until it is let on again. */ pub mute: bool, pub look: Look, pub accent: Rgb,
+    pub endless: bool, /** A station plays: there is no time, only LIVE. */ pub live: bool, pub timer: u32, pub left: u32, /** No sound at all until it is let on again. */ pub mute: bool, pub look: Look, pub accent: Rgb,
     /// 1. At the start of the app 0 to 1: how far the bars and the letters have come in.
     pub grow: f32 }
 /// Where the letters of the bottom row stand; the ring's middle; the disc's line.
@@ -178,14 +178,16 @@ const MOON: [&str; 11] = ["....###....", "..##.#.....", ".#..#......", ".#..#...
 pub const WAVES: i32 = 38;
 /// Repeat, shuffle and the turntable, small under the song's number: grey while they are off. Each has its key beside it.
 fn ways(c: &mut Canvas, v: &View) {
-    let k = |on: bool| if on { v.accent } else { DULL };
+    // on a cover lines this thin are lost in a colour: white is on, and what is off is a light grey
+    let cover = v.look == Look::Cover; let k = |on: bool| if on { if cover { TEXT } else { v.accent } } else if cover { [184; 3] } else { DULL };
+    let left = if cover { ends(v.look).0 } else { LEFT };
     // the picture, how far it stands in and down, its key
-    let all = [Some((&REPEAT[..], 0, 0, "R", v.repeat > 0)), Some((&SHUFFLE[..], 0, 1, "J", v.shuffle)), v.dj.map(|on| (&RECORD[..], 1, 0, "P", on)), Some((&FADERS[..], 1, 0, "N", v.preset)), Some((&MOON[..], 1, 0, "G", v.sleep))];
+    let all = [(!v.live).then_some((&REPEAT[..], 0, 0, "R", v.repeat > 0)), (!v.live).then_some((&SHUFFLE[..], 0, 1, "J", v.shuffle)), v.dj.map(|on| (&RECORD[..], 1, 0, "P", on)), Some((&FADERS[..], 1, 0, "N", v.preset)), Some((&MOON[..], 1, 0, "G", v.sleep))];
     let n = all.iter().flatten().count() as i32;
     for (i, (p, a, b, t, on)) in all.into_iter().flatten().enumerate() {
         // the waves of Lines run from edge to edge, so there they stand in a row above them; else under each other
-        let (x, y) = if v.look == Look::Lines { (LEFT + i as i32 * (276 / (n - 1)), 25) } else { (LEFT, 26 + i as i32 * 17 - (i == 1) as i32) };
-        dotted(c, p, x + a, y + b, k(on)); if i == 0 && v.repeat == 2 { dotted(c, &ONE, x + 5, y + 3, v.accent); } c.text(&F.j10, t, x + 16, y + 1, DULL);
+        let (x, y) = if v.look == Look::Lines { (LEFT + i as i32 * (276 / (n - 1).max(3)), 25) } else { (left, 26 + i as i32 * 17 - (i == 1) as i32) };
+        dotted(c, p, x + a, y + b, k(on)); if i == 0 && v.repeat == 2 { dotted(c, &ONE, x + 5, y + 3, k(true)); } c.text(&F.j10, t, x + 16, y + 1, if !cover { DULL } else if on { v.accent } else { k(false) });
     }
 }
 /// The bars on a cover: how far from the edge, their first row, how long.
@@ -204,20 +206,20 @@ pub fn still(v: &View, letters: bool) -> View {
 /// The time and how long the song is, in the lower corner; paused, its sign before them.
 fn passed(c: &mut Canvas, v: &View) {
     let mut x = ends(v.look).0; if !v.playing { c.pause(x, LOW - 10, 10); x += 15; }
+    if v.live { c.text(&F.j15, "LIVE", x, LOW - F.j15.cap, TEXT); return; }
     let form = form(if v.endless { v.secs } else { v.length.max(v.secs) }); let f = big(form, 56, &[&F.j15, &F.j10]); count(c, f, &clock(v.secs), form, x, LOW - f.cap, TEXT);
     let end = if v.endless || v.length == 0 { return } else { clock(v.length) }; c.text(&F.j10, &end, x + spread(f, form) + 5, LOW - F.j10.cap, v.accent);
 }
 /// The letters on a cover, on black. They go after a while, so what has to stay is drawn by cover_bars.
 pub fn cover_text(c: &mut Canvas, v: &View) {
     c.px.fill(BLACK); let (l, r) = ends(v.look); let a = v.accent;
-    if v.hint { keys_in(c, (l, r), 5, &[("ESC", "HOLD TO CLOSE")], &[]); } else if v.tip { keys_in(c, (l, r), 5, &[("B", "RING"), ("DEL", "PLAYLIST")], &[("TAB", "MENU")]); } else {
+    if v.hint { keys_in(c, (l, r), 5, &[("ESC", "HOLD TO CLOSE")], &[]); } else if v.tip { keys_in(c, (l, r), 5, &[("B", "RING"), ("DEL", if v.live { "SAVE" } else { "PLAYLIST" })], &[("TAB", "MENU")]); } else {
         let mut x = l + if v.endless { endless(c, l, 8, a); 18 } else { spot(c, Some(v.number), v.count, l, 8, a); spot_wide(v.number, v.count) } + 11;
-        // only what is on, and white: lines this thin are lost in a colour
-        for (p, w, y, on) in [(&REPEAT[..], 13, 6, v.repeat > 0), (&SHUFFLE[..], 13, 7, v.shuffle), (&RECORD[..], 11, 6, v.dj == Some(true)), (&FADERS[..], 11, 6, v.preset), (&MOON[..], 11, 6, v.sleep)] {
-            if on && !(v.endless && y == 7) { dotted(c, p, x, y, TEXT); if w == 13 && y == 6 && v.repeat == 2 { dotted(c, &ONE, x + 5, y + 3, TEXT); } x += w + 7; }
-        }
+        // in endless music there is no column of keys: only what is on stands here
+        if v.endless { for (p, on) in [(&RECORD[..], v.dj == Some(true)), (&FADERS[..], v.preset), (&MOON[..], v.sleep)] { if on { dotted(c, p, x, 6, TEXT); x += 18; } } }
         status(c, &F.j10, v.time, v.power, 0, r - group(&F.j10), STATUS, a);
     }
+    if !v.endless { ways(c, v); }
     headline(c, v, 144); if v.playing { passed(c, v); } if !v.mute { volume(c, v, LOW); }
 }
 /// The bars at both sides of a cover, on black: the song on the left, the volume on the right. Paused and muted stand there too. run: 1 to RUNS while the song loads.
@@ -243,11 +245,11 @@ pub fn player(c: &mut Canvas, v: &View) {
     // the size is chosen by the length of the song, not by the time now
     // endless music has no length: its time grows like the one of a song
     let form = form(if v.endless { v.secs } else { v.length.max(v.secs) }); let d = if v.kick { 2 } else { 0 };
-    let now = |c: &mut Canvas, f: &Font, x: i32, y: i32, d: i32| c.light(|c, k| count(c, f, &t, form, x + (k - 1) * d, y, TEXT));
-    let end = if v.endless { String::new() } else if v.length > 0 { clock(v.length) } else if v.loading { String::new() } else { "-:--".into() };
+    let now = |c: &mut Canvas, f: &Font, x: i32, y: i32, d: i32| if v.live { c.light(|c, k| { c.text(f, "LIVE", x + (spread(f, form) - f.width("LIVE")) * (v.look == Look::Ring) as i32 / 2 + (k - 1) * d, y, TEXT); }) } else { c.light(|c, k| count(c, f, &t, form, x + (k - 1) * d, y, TEXT)) };
+    let end = if v.endless || v.live { String::new() } else if v.length > 0 { clock(v.length) } else if v.loading { String::new() } else { "-:--".into() };
     let place = |c: &mut Canvas, x: i32, y: i32| if v.endless { endless(c, x, y, a); } else { spot(c, Some(v.number), v.count, x, y, a); };
     let (key, y) = (match v.look { Look::Lines => "COVER", Look::Ring => "DISC", _ => "LINES" }, if v.look == Look::Lines { 151 } else { 5 });
-    if v.hint { keys(c, y, &[("ESC", "HOLD TO CLOSE")], &[]); } else if v.tip { keys(c, y, &[("B", key), ("DEL", "PLAYLIST")], &[("TAB", "MENU")]); } else if v.look != Look::Lines { place(c, LEFT, 8); status(c, &F.j10, v.time, v.power, v.run, RIGHT - group(&F.j10), STATUS, a); }
+    if v.hint { keys(c, y, &[("ESC", "HOLD TO CLOSE")], &[]); } else if v.tip { keys(c, y, &[("B", key), ("DEL", if v.live { "SAVE" } else { "PLAYLIST" })], &[("TAB", "MENU")]); } else if v.look != Look::Lines { place(c, LEFT, 8); status(c, &F.j10, v.time, v.power, v.run, RIGHT - group(&F.j10), STATUS, a); }
     if !v.endless { ways(c, v); }
     match v.look {
         Look::Ring => {
@@ -612,7 +614,8 @@ pub fn settings(c: &mut Canvas, i: Ink, s: &Sets, mix: &crate::mind::Mix, tab: u
         }
         y += step;
     }
-    if few {
+    if TABS[tab] == "SCREEN" {
+        if pick == Id::Wire as usize { keys(c, 149, &[("ENTER", "set up")], &[]); c.right(&F.j10, "uses the mic, keeps no sound", 311, 152, i.accent); }
         if pick == Id::Dark as usize { keys(c, 149, &[], &[("O", "off now")]); }
         if pick == Id::Saver as usize { c.right(&F.j10, "unused Wi-Fi, Bluetooth rest in the dark", 311, 152, i.accent); }
         if pick == Id::Bright as usize { c.right(&F.j10, "for the whole CPZ", 311, 152, i.accent); } else if pick == Id::Accent as usize { c.right(&F.j10, "for this app", 311, 152, i.accent); }
@@ -765,8 +768,8 @@ pub fn mind(c: &mut Canvas, i: Ink, m: &crate::mind::Mix, pick: usize, slide: &S
 
 /// All keys, in groups.
 const HELP: [[&[(&str, &str)]; 3]; 2] = [
-    [&[("MUSIC", ""), ("Q  W E", "play, back, next"), ("DEL", "add to playlist"), ("Z  C", "10 seconds"), ("0 - 9", "song number"), ("R  J", "repeat, shuffle"), ("P  N", "DJ, presets")], &[("SOUND", ""), ("S D A", "volume, mute")], &[("LISTS", ""), ("F Z X C", "move, change"), ("ENTER", "choose")]],
-    [&[("SCREEN", ""), ("B  V", "next look"), ("U  I", "darker, brighter"), ("O", "off"), ("G", "sleep timer")], &[("PAGES", ""), ("TAB", "main menu"), ("L", "songs, G: find"), ("M  Y", "endless, youtube"), ("T", "sound tests"), ("K", "player"), ("ESC", "back, hold: close")], &[]]];
+    [&[("MUSIC", ""), ("Q  W E", "play, back, next"), ("DEL", "playlist, station"), ("Z  C", "10 seconds"), ("0 - 9", "song number"), ("R  J", "repeat, shuffle"), ("P  N", "DJ, presets")], &[("SOUND", ""), ("S D A", "volume, mute")], &[("LISTS", ""), ("F Z X C", "move, change"), ("ENTER", "choose")]],
+    [&[("SCREEN", ""), ("B  V", "next look"), ("U  I", "darker, brighter"), ("O", "off"), ("G", "sleep timer")], &[("PAGES", ""), ("TAB", "main menu, radio"), ("L", "songs, G: find"), ("M  Y", "endless, youtube"), ("T", "sound tests"), ("K", "player"), ("ESC", "back, hold: close")], &[]]];
 pub fn help(c: &mut Canvas, i: Ink) {
     title(c, i, "KEYS", &[("H", "close"), ("ENTER", "intro")]);
     for (x, to, side) in [(8, 56, 0), (166, 202, 1)].map(|(x, to, s)| (x, to, HELP[s])) {
@@ -809,4 +812,41 @@ pub fn youtube(c: &mut Canvas, i: Ink, t: &crate::tube::Tube) {
         #[allow(unused_mut)] let mut k = vec![("ENTER", "play"), ("ESC", "back")];
         keys(c, 149, &k, &[]);
     }
+}
+
+// ---------- radio
+
+const STAR: [&str; 9] = ["....#....", "....#....", "...###...", "#########", ".#######.", "..#####..", "..#####..", ".###.###.", ".#.....#."];
+/// The stations: the saved ones have a star. Plays: the one that is heard, or none.
+/// The setup of a headset: its three buttons in a row, and the one that is asked for has the rim.
+pub fn headset(c: &mut Canvas, i: Ink, s: Option<&crate::wire::Setup>, on: bool) {
+    title(c, i, "HEADSET BUTTONS", &[("ESC", if s.is_some_and(|s| s.done()) { "settings" } else { "cancel" })]); let Some(s) = s else { return };
+    if !on && !s.done() { c.mid(&F.j15, "Plug in your headphones", 160.0, 70, TEXT); c.mid(&F.j10, "with the round plug", 160.0, 92, i.accent); return; }
+    let one = s.done() && s.got[0] == 0 && s.got[2] == 0; let ask = crate::wire::Setup::ORDER.get(s.step).copied();
+    let t = match ask { Some(k) => format!("{} the {} button", if s.half() { "Once more" } else { "Press" }, ["TOP", "MIDDLE", "BOTTOM"][k]), None => "All set".into() }; c.mid(&F.j15, &t, 160.0, 37, TEXT);
+    for k in 0..3 {
+        let x = 16 + k as i32 * 98; let asked = ask == Some(k); let known = s.got[k] > 0; if asked { rim(c, x, 64, 92, 50, 7.0, 0.0, 2.0); } else { c.frame(x as f32, 64.0, 92.0, 50.0, 7.0, 1.0, if known { i.accent } else { DULL }); }
+        let ink = if asked { LIT } else if known { TEXT } else { DULL }; let mid = x as f32 + 46.0; c.mid(&F.j10, ["TOP", "MIDDLE", "BOTTOM"][k], mid, 71, ink);
+        c.mid(&F.j15, if asked { if s.half() { "1 of 2" } else { "0 of 2" } } else if known { ["Back", "Play", "Next"][k] } else if s.done() || ask != Some(1) && k == 0 { "none" } else { "..." }, mid, 89, ink);
+    }
+    if one { c.mid(&F.j10, "press twice: next song, three times: back", 160.0, 125, i.accent); } else if !s.note.is_empty() { c.mid(&F.j10, s.note, 160.0, 125, LIT); }
+    if s.done() { keys(c, 149, &[("ENTER", "done")], &[]); } else if s.step > 0 { keys(c, 149, &[("ENTER", "it has none")], &[]); }
+}
+pub fn radio(c: &mut Canvas, i: Ink, r: &crate::station::Radio, plays: &str) {
+    c.px.fill(BLACK); c.rect(4, 26, 312, 1, TEXT); let n = r.rows.len();
+    let x = c.text(&F.j10, "RADIO", 8, 8, i.accent) + 10; let place = if n > 0 { format!("{} of {n}", r.pick + 1) } else { String::new() }; c.right(&F.j10, &place, 311, 8, i.accent);
+    let end = 301 - F.j10.width("00 of 00"); let mut w = if r.seek { r.words.as_str() } else { r.asked() }; while F.t16.width(w) > end - x - 6 { w = &w[w.chars().next().map_or(0, char::len_utf8)..]; }
+    let e = if w.is_empty() { x - 2 } else { c.text(&F.t16, w, x, 7, TEXT) + w.ends_with(' ') as i32 }; if r.seek { c.rect(e + 2, 5, 2, 15, LIT); }
+    if w.is_empty() { c.text(&F.j10, if r.seek { "name, genre or country" } else { "saved and popular" }, if r.seek { e + 10 } else { x }, 8, TEXT); }
+    let first = r.pick.saturating_sub(1).min(n.saturating_sub(4));
+    for (k, s) in r.rows.iter().enumerate().skip(first).take(4) {
+        let y = 29 + (k - first) as i32 * 26; if k == r.pick { rim(c, 4, y, 301, 25, 5.0, 0.0, 2.0 * i.part); }
+        if s.url == plays { bars(c, 12, y + 17); } else if r.saved(s) { dotted(c, &STAR, 12, y + 8, LIT); }
+        let land = F.j10.fit(&F.clean(&s.land), 84); c.right(&F.j10, &land, 297, y + 9, i.accent); c.text(&F.t14, &F.t14.fit(&F.clean(&s.name), 297 - 28 - if land.is_empty() { 0 } else { F.j10.width(&land) + 10 }), 28, y + 8, TEXT);
+    }
+    if n > 0 { c.rect(313, 31, 1, 100, TEXT); c.rr(311.0, 31.0 + 86.0 * r.pick as f32 / (n - 1).max(1) as f32, 5.0, 14.0, 2.0, LIT); }
+    // what goes on, or else what the picked one plays
+    let note = r.note(); if n == 0 { c.mid(&F.t14, if note.is_empty() { "No stations yet" } else { note }, 160.0, 76, TEXT); } else if !note.is_empty() { c.text(&F.j10, note, 8, 137, LIT); } else if let Some(s) = r.picked() { c.text(&F.j10, &F.j10.fit(&F.clean(&s.about), 303), 8, 137, i.accent); }
+    if r.seek { return keys(c, 151, &[("ENTER", "search")], &[("ESC", "cancel")]); }
+    let mut k = vec![]; if let Some(s) = r.picked() { k = vec![("ENTER", "play"), ("DEL", if r.saved(s) { "remove" } else { "save" })]; } else if !r.busy() && !r.found() { k.push(("ENTER", "try again")); } k.push(("G", "find")); keys(c, 151, &k, &[("ESC", "back")]);
 }

@@ -6,4 +6,4 @@ Exec=/usr/share/APPLaunch/bin/sin-zero
 Icon=share/images/sin-zero.png
 Terminal=false
 X-Gh0st-Screen=any
-X-Gh0st-Permissions=network
+X-Gh0st-Permissions=network;mic
