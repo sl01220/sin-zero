@@ -40,7 +40,8 @@ fn is_jack(name: &str) -> bool { name.contains("Headphone") }
 fn on_speaker(name: &str, all: &str) -> bool { all.split("Sink #").find(|s| s.lines().any(|l| l.trim() == format!("Name: {name}"))).and_then(|s| s.lines().find_map(|l| l.trim().strip_prefix("Active Port: "))).is_some_and(|p| p.to_lowercase().contains("speaker")) }
 fn find(dir: &std::path::Path, out: &mut Vec<String>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let p = e.path();
+        // hidden ones are no songs: a Mac leaves one of a few bytes beside each file it copies, ._Name.mp3
+        let p = e.path(); if e.file_name().as_encoded_bytes().starts_with(b".") { continue; }
         if e.file_type().is_ok_and(|t| t.is_dir()) { find(&p, out); }
         else if is_music(&p) { out.push(p.to_string_lossy().into_owned()); }
     }
@@ -553,6 +554,8 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
         else if playing && due.is_none() { due = Some(Instant::now() + std::time::Duration::from_secs(15)); }
         if due.is_some_and(|d| Instant::now() >= d) { due = None; if last.is_some() || playing { last = Some(now_on(&sh, &songs, &shelves, last.take())); pen.write(last.as_ref().unwrap()); } }
         if lists.failed.swap(false, Relaxed) { nav.say("the playlist could not be saved".into()); told_of = Some(("NOT SAVED".into(), "the playlist".into(), Instant::now())); }
+        // a song without sound says why, a little longer than other messages; which one it is stands on the screen or is named
+        if let Some((n, w)) = sh.bad.lock().unwrap().take() { told_of = Some((if n == sh.song.load(Relaxed) && !playing { "CAN'T PLAY".into() } else { "SKIPPED ONE".into() }, w.into(), Instant::now() + std::time::Duration::from_millis(3200))); }
         sh.mute.store(mute, Relaxed);
         // while a song loads the look runs in a loop, unless there is no sound at all
         forms.busy = playing && sh.loading.load(Relaxed) && !sh.dead.load(Relaxed);
@@ -1066,6 +1069,8 @@ fn shots(dir: &str, songs: &[String]) {
     for (n, held, ready, sp) in [("dj", false, true, 1.0), ("dj-back", true, true, -1.6), ("dj-loads", false, false, 1.0)] { let w = ui::View { record: true, dj: Some(true), ..v.clone() }; let mut t = Canvas::new(); ui::player(&mut t, &w); c.px.fill(BLACK); ui::record(&mut c, &ui::Spin { angle: 40.0, v: sp, held, ready, playing: true, secs: 52, length: 139, size: 1.0 }); c.over(&t); ui::label(&mut c, &ui::Spin { angle: 40.0, v: sp, held, ready, playing: true, secs: 52, length: 139, size: 1.0 }, i.accent); save(&c, n); }
     for k in 0..12 { ui::player(&mut c, &ui::View { kick: false, ..v.clone() }); let mut f = start::Fall::new(c.px.clone()); f.draw(k as f32 * 0.05, &mut c.px); save(&c, &format!("y-end-{k:02}")); }
     ui::player(&mut c, &ui::View { tip: true, ..v.clone() }); save(&c, "ring-keys");
+    for (n, l) in [("bad-ring", Look::Ring), ("bad-disc", Look::Disc), ("bad-lines", Look::Lines)] { ui::player(&mut c, &ui::View { title: F.clean("CAN'T PLAY"), artist: "not a music file".into(), playing: false, kick: false, secs: 0, length: 0, look: l, ..v.clone() }); save(&c, n); }
+    ui::player(&mut c, &ui::View { playing: false, kick: false, ..v.clone() }); save(&c, "bad-x-ring-paused");
     ui::player(&mut c, &ui::View { title: "VOCE NA MIRA JUMPSTYLE (Slowed)".into(), artist: "".into(), number: 990, playing: false, secs: 101, length: 163, kick: false, look: Look::Disc, ..v.clone() }); save(&c, "disc-paused");
     ui::player(&mut c, &ui::View { title: "Focus".into(), artist: "made right now, never repeats".into(), endless: true, secs: 754, length: 0, timer: 30, left: 1440, kick: false, ..v.clone() }); save(&c, "endless-ring");
     ui::player(&mut c, &ui::View { dead: true, loading: true, volume: 100, ..v.clone() }); save(&c, "x-dead");
@@ -1322,6 +1327,11 @@ mod tests {
     fn speaker_or_headphones() {
         let all = "Sink #54\n\tName: hdmi\n\tActive Port: hdmi-output-0\nSink #56\n\tName: alsa.x\n\tPorts:\n\t\tanalog-output-speaker: Speakers (type: Speaker)\n\t\tanalog-output-headphones: Headphones\n\tActive Port: analog-output-speaker\n";
         assert!(is_jack("ES8389-Audio Headphones\n") && !is_jack("vc4-hdmi HDMI Jack\n")); assert!(on_speaker("alsa.x", all) && !on_speaker("hdmi", all) && !on_speaker("bluez.1", all) && !on_speaker("alsa.x", &all.replace("Port: analog-output-speaker", "Port: analog-output-headphones")));
+    }
+    #[test]
+    fn hidden_files_are_no_songs() {
+        let d = std::env::temp_dir().join(format!("sin-find-{}", std::process::id())); std::fs::create_dir_all(d.join(".Trash")).unwrap(); for f in ["a.mp3", "._a.mp3", ".Trash/b.mp3", "...c.MP3", "d.txt"] { std::fs::write(d.join(f), "x").unwrap(); }
+        let mut v = vec![]; find(&d, &mut v); assert_eq!(v, [d.join("a.mp3").to_str().unwrap()]); std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn every_screen_draws() { let d = std::env::temp_dir().join(format!("sin-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); shots(d.to_str().unwrap(), &[]); assert!(std::fs::read_dir(&d).unwrap().count() > 25); let _ = std::fs::remove_dir_all(&d); }

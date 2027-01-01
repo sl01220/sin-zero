@@ -50,6 +50,7 @@ pub struct Shared {
     pub length: AtomicU32, pub pick: AtomicU32, pub yaw: AtomicI32, pub level: AtomicU32, pub dead: AtomicBool,
     /// A song was asked for and no sound of it has come yet.
     pub loading: AtomicBool, /** A link gave no sound at all: the page it came from has to say so. */ pub lost: AtomicBool,
+    /** A song of the list that gave no sound, and why. */ pub bad: Mutex<Option<(u32, &'static str)>>,
     /// Played instead of a song from the list: file, title, artist.
     pub guest: Mutex<Option<(String, String, String)>>,
     /// What a station says while it plays.
@@ -275,6 +276,16 @@ fn leave_at(end: f64, sound: f64, trim: bool, blend: f64) -> Option<f64> {
     // a short song is not eaten up by its two blends
     let blend = blend.min(end / 4.0); (cut || blend > 0.0).then_some(end - blend)
 }
+/// Broken songs in a row before it stops: one or two are passed over, more mean that something is wrong with them all.
+const BROKEN: usize = 5;
+/// Why a file gives no sound, in words for the user.
+fn why(f: &str) -> &'static str {
+    use std::io::ErrorKind::*;
+    if f.contains('\u{fffd}') { return "bad file name"; }
+    let mut b = vec![]; let r = std::fs::File::open(f).and_then(|f| f.take(65536).read_to_end(&mut b));
+    match r { Err(e) if e.kind() == PermissionDenied => "no permission", Err(e) if e.kind() == NotFound => "file is gone", Err(_) => "card error",
+        Ok(0) => "empty file", Ok(_) if b.iter().all(|v| *v == 0) => "broken file", Ok(_) => "not a music file" }
+}
 fn end(c: Option<Child>) { if let Some(mut c) = c { let _ = c.kill(); let _ = c.wait(); } }
 
 /// ffprobe tells how long each new song is.
@@ -364,7 +375,7 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
     let (mut still, mut tests, mut ended, mut blind) = (0, 0u32, false, false);
     let mut gen_ = Gen::new(0, 1, false);
     // songs in a row that gave no sound
-    let mut mute_songs = 0usize;
+    let (mut mute_songs, mut chosen) = (0usize, false);
     let seed = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_micros() as u32);
     // the endless music, the pulse in it, the weather, and which of it plays
     let (mut band, mut pulse, mut sky, mut made, mut since, mut quiet, mut drums) = (None::<mind::Composer>, mind::Pulse::new(), mind::Weather::new(seed()), 0u32, 0f64, 0f64, [0f32; 2]);
@@ -381,8 +392,12 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
         // what is over stays in the hands of the user: again, the next one, or the end
         macro_rules! over { () => {{ (ended, follow) = (true, true); end(dec.take()); if secs == 0.0 { std::thread::sleep(Duration::from_millis(200)); } 
                 // broken songs are passed over; when all of them are, it ends in a pause instead of going round forever
-                mute_songs = if secs == 0.0 { mute_songs + 1 } else { 0 }; if mute_songs >= sh.order.lock().unwrap().len().max(1) { mute_songs = 0; sh.playing.store(false, Relaxed); eprintln!("play: nothing here can be played"); }
+                let bad = secs == 0.0 && sh.guest.lock().unwrap().is_none();
+                if bad { let f = songs.get(n as usize); let w = why(f); eprintln!("play: no sound in {f}: {w}"); *sh.bad.lock().unwrap() = Some((n as u32, w)); }
+                mute_songs = if secs == 0.0 { mute_songs + 1 } else { 0 }; let stop = bad && chosen || mute_songs >= sh.order.lock().unwrap().len().clamp(1, BROKEN); if stop { mute_songs = 0; edge.at = 0.0; sh.playing.store(false, Relaxed); sh.loading.store(false, Relaxed); }
                 match sh.follow(n, songs.len() as i32) {
+                    // one the user picked: it stays on the screen, and so does the last of many
+                    _ if stop => follow = false,
                     // again from its start; a key that was pressed just now counts more
                     Some(m) if m == n && secs > 0.0 => if sh.skip.load(Relaxed) == 0 { let g = sh.guest.lock().unwrap().is_some(); let _ = sh.pick.compare_exchange(0, if g { GUEST } else { n as u32 + 1 }, Relaxed, Relaxed); },
                     // it stops here, or the fade of a pause would let the first one be heard
@@ -393,7 +408,7 @@ pub fn run(sh: Arc<Shared>, songs: Songs, sink: Option<String>) {
         let pick = sh.pick.swap(0, Relaxed) as usize;
         if pick == GUEST as usize { secs = 0.0; new_song(&sh); leave!(); other = true; }
         if (1..=songs.len()).contains(&pick) { *sh.guest.lock().unwrap() = None; n = pick as i32 - 1; sh.prune(n); sh.song.store(n as u32, Relaxed); secs = 0.0; new_song(&sh); leave!(); other = true; }
-        if other { (tries, broke, pause, tuner) = (0, 0.0, None, Default::default()); sh.air.say(""); }
+        if other { chosen = (1..=songs.len()).contains(&pick); if !follow { mute_songs = 0; } (tries, broke, pause, tuner) = (0, 0.0, None, Default::default()); sh.air.say(""); }
         let live = sh.guest.lock().unwrap().as_ref().is_some_and(|g| crate::station::live(&g.0));
         let resting = pause.is_some_and(|t| std::time::Instant::now() < t);
         let mut jump = sh.jump.swap(0, Relaxed);
@@ -648,6 +663,25 @@ mod tests {
     use super::*;
     #[test]
     fn jumps_stay_inside_the_song() { assert_eq!([seek(5.0, -10, 100), seek(95.0, 10, 100), seek(95.0, 10, 0), seek(50.0, 10, 100), seek(500.0, 0, 100)], [0.0, 100.0, 105.0, 60.0, 100.0]); }
+    /// Songs that can't be played: a picked one stays and says why, in the list one is passed over, and five in a row are enough.
+    #[test]
+    fn broken_songs_say_why_and_do_not_run_through_the_list() {
+        let d = std::env::temp_dir().join(format!("sin-bad-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); let p = |n: &str| d.join(n).to_str().unwrap().to_string();
+        let tone = |n: &str, s: u32| assert!(Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("sine=d={s}"), &p(n)]).status().unwrap().success()); tone("00.mp3", 3); tone("02.mp3", 60);
+        let all: Vec<String> = (0..40).map(|i| p(&format!("{i:02}.mp3"))).collect(); for (i, f) in all.iter().enumerate() { if i != 0 && i != 2 { std::fs::write(f, if i == 17 { vec![0u8; 90000] } else { vec![] }).unwrap(); } }
+        assert_eq!([why(&all[17]), why(&all[5]), why(&p("no.mp3"))], ["broken file", "empty file", "file is gone"]); std::fs::write(p("x.mp3"), "hello").unwrap(); assert_eq!(why(&p("x.mp3")), "not a music file");
+        let sh = Arc::new(Shared::default()); sh.queue((0..40).collect(), Some(0)); let (s, l) = (sh.clone(), Songs::new(all)); let h = std::thread::spawn(move || run(s, l, Some("sin-zero-test".into())));
+        let until = |what: &str, ok: &dyn Fn() -> bool| { let t = std::time::Instant::now(); while !ok() { assert!(t.elapsed().as_secs() < 30, "{what}: song {} playing {} bad {:?}", sh.song.load(Relaxed), sh.playing.load(Relaxed), sh.bad.lock().unwrap()); std::thread::sleep(Duration::from_millis(20)); } };
+        let pick = |n: u32| { *sh.bad.lock().unwrap() = None; sh.pick.store(n + 1, Relaxed); sh.playing.store(true, Relaxed); };
+        pick(17); until("picked", &|| !sh.playing.load(Relaxed)); std::thread::sleep(Duration::from_millis(1500)); assert_eq!((sh.song.load(Relaxed), *sh.bad.lock().unwrap(), sh.playing.load(Relaxed)), (17, Some((17, "broken file")), false));
+        // play again says it again
+        *sh.bad.lock().unwrap() = None; sh.playing.store(true, Relaxed); until("again", &|| sh.bad.lock().unwrap().is_some() && !sh.playing.load(Relaxed)); assert_eq!(sh.song.load(Relaxed), 17);
+        // a good one still plays, the broken one behind it is passed over
+        pick(0); until("passed over", &|| sh.song.load(Relaxed) == 2 && sh.at.load(Relaxed) > 300); assert_eq!(sh.bad.lock().unwrap().map(|b| b.0), Some(1)); assert!(sh.playing.load(Relaxed));
+        // next: five broken ones, then it stops
+        sh.skip.store(1, Relaxed); until("five", &|| !sh.playing.load(Relaxed)); std::thread::sleep(Duration::from_millis(600)); assert_eq!((sh.song.load(Relaxed), sh.playing.load(Relaxed)), (7, false));
+        pick(2); until("good again", &|| sh.at.load(Relaxed) > 300 && sh.playing.load(Relaxed)); sh.stop.store(true, Relaxed); let _ = h.join(); std::fs::remove_dir_all(d).unwrap();
+    }
     /// A server that hangs up on everybody counts how often it is asked: a refused link is no reason to ask on and on.
     #[test]
     fn a_refused_link_is_given_up() {

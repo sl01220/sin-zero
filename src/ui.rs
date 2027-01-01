@@ -261,8 +261,9 @@ pub fn player(c: &mut Canvas, v: &View) {
         Look::Disc => {
             volume(c, v, 142);
             let f = big(form, 68, &[&F.j20, &F.j15, &F.j10]);
-            c.text(&F.j10, &end, LEFT, 109, a); now(c, f, LEFT, 141 - f.cap, 0);
-            if !v.playing { c.pause(LEFT, 94, 9); }
+            let x = c.text(&F.j10, &end, LEFT, 109, a); now(c, f, LEFT, 141 - f.cap, 0);
+            // beside the length: above it stands the sleep timer
+            if !v.playing { c.pause(x + 5, 109, 8); }
         }
         Look::Lines if !v.tip && !v.hint => {
             volume(c, v, LOW); status(c, &F.j10, v.time, v.power, v.run, 163 - group(&F.j10) / 2, LOW - F.j10.cap - 3, a);
