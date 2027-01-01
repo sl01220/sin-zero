@@ -46,7 +46,7 @@ fn wing(ar: &mut [f32], ai: &mut [f32], br: &mut [f32], bi: &mut [f32], wr: &[f3
     }
 }
 /// Real and imaginary parts, forward. The way back is the same with the two changed places.
-fn fft<const N: usize>(re: &mut [f32; N], im: &mut [f32; N]) {
+pub fn fft<const N: usize>(re: &mut [f32; N], im: &mut [f32; N]) {
     let p = plan(); let (r, i) = (*re, *im); let less = M.trailing_zeros() - N.trailing_zeros();
     // the first two steps have no factors
     for (k, f) in p.from[..N].chunks_exact(4).enumerate() {

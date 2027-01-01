@@ -12,7 +12,7 @@ use crate::tone::TESTS;
 use crate::ui::{self, Ink, NAMES, PART, SHIFT, SIZE, Slide, TABS, line, next, silent, tab_rows, unused};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Page { Player, Menu, Songs, /** A name for a playlist is typed. */ Name, /** Internet radio. */ Radio, /** The correction for the user's headphones. */ Phones, Settings, /** The buttons of a headset are shown to the app. */ Headset, Tests, Endless, Help, Credits }
+pub enum Page { Player, Menu, Songs, /** A name for a playlist is typed. */ Name, /** Internet radio. */ Radio, /** The correction for the user's headphones. */ Phones, /** One is made by listening. */ Ear, Settings, /** The buttons of a headset are shown to the app. */ Headset, Tests, Endless, Help, Credits }
 /// What the app has to do. Settings and the ENDLESS mixer are changed right here, as both can be changed by anyone.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Do {
@@ -49,6 +49,7 @@ pub enum Do {
     Tune(u16), Station(u16),
     /// A key on the page of the headphones, which knows them itself: the same numbers, and 105 and 106 a page up and down.
     Phones(u16),
+    Ear(u16),
     /// The button that the setup of the headset asks for is not there; or it is done.
     Headset,
     /// Show the intro of the very first start once more.
@@ -179,7 +180,7 @@ impl Nav {
     /// The menu stands at the page that was open. From the player it is the main menu, where it was last.
     fn menu(&mut self) {
         if self.page == Page::Songs { if let Some(s) = self.adding { self.shelf = s; } if !(self.find.on && self.find.home) { (self.folder, self.wheel) = self.seat(self.shelf); } return self.go(Page::Menu); }
-        let to = if matches!(self.page, Page::Settings | Page::Headset) { To::Tab(self.tab) } else { To::Page(self.page) };
+        let to = if matches!(self.page, Page::Settings | Page::Headset) { To::Tab(self.tab) } else if self.page == Page::Ear { To::Page(Page::Phones) } else { To::Page(self.page) };
         if let Some((f, i)) = find(to) { (self.folder, self.wheel) = (f, i); } else if self.folder > 0 { (self.folder, self.wheel) = (0, self.above()); } self.go(Page::Menu);
     }
     /// The place of the open folder in the main menu.
@@ -288,6 +289,13 @@ impl Nav {
         self.idle = 0.0;
         // play, back, next and volume work in the dark; any other key only brings the light back
         if self.dark { self.dark = false; if matches!(raw, 25 | 49) || self.page != Page::Player || self.window.is_some() || !matches!(code, SPACE | BACK | NEXT | UP | DOWN | MUTE | QUIET | LOUD) { return Do::Nothing; } }
+        // A and B are heard, so A mutes nothing here; play, volume and light stay what they are
+        if self.page == Page::Ear { match raw {
+            ESC => { self.beside(Page::Phones); return Do::Nothing; }
+            28 | 96 | 14 | 19 | 30 | 48 | 44 | 46 | 49 | 105 | 106 => return if held { Do::Nothing } else { self.moved = 0.0; Do::Ear(raw) },
+            103 | 108 | 33 | 45 => return Do::Nothing,
+            _ => {}
+        } }
         if self.typing() && !matches!(code, ESC | TAB) {
             if self.page == Page::Name { return self.letter(raw, held, now); }
             if self.page == Page::Phones {
@@ -364,9 +372,11 @@ impl Nav {
                 ESC => { self.back(); return Do::Nothing; }
                 SEARCH => { (self.tune, self.moved) = (true, 9.0); return Do::Phones(SEARCH); }
                 ENTER => return if held { Do::Nothing } else { Do::Phones(ENTER) },
+                _ if raw == 18 => return if held { Do::Nothing } else { Do::Phones(raw) },
                 _ if tall || wide => { self.moved = if tall { 0.0 } else { 9.0 }; return Do::Phones(code); }
                 _ => {}
             },
+            Page::Ear => {}
             Page::Songs => match code {
                 // back from all songs to the playlist they were added to
                 ESC if self.adding.is_some() => { self.shelf = self.adding.take().unwrap_or(0); self.find = Find::default(); return Do::Shelf; }
@@ -478,7 +488,7 @@ impl Nav {
     }
 }
 /// Where a page lies around the player: songs left, settings right, ENDLESS below, the tests and the help above.
-fn place(p: Page) -> (i32, i32) { match p { Page::Name | Page::Radio => (0, 1), Page::Phones => (1, 0), Page::Menu | Page::Player => (0, 0), Page::Songs => (-1, 0), Page::Settings => (1, 0), Page::Headset => (2, 0), Page::Endless => (0, 1), Page::Tests | Page::Help | Page::Credits => (0, -1) } }
+fn place(p: Page) -> (i32, i32) { match p { Page::Name | Page::Radio => (0, 1), Page::Phones => (1, 0), Page::Ear => (2, 0), Page::Menu | Page::Player => (0, 0), Page::Songs => (-1, 0), Page::Settings => (1, 0), Page::Headset => (2, 0), Page::Endless => (0, 1), Page::Tests | Page::Help | Page::Credits => (0, -1) } }
 /// The way from one page to the next.
 pub fn way(from: Page, to: Page) -> (i32, i32) {
     // what the menu opens comes from the right, where its names are
@@ -600,6 +610,12 @@ mod tests {
         }
         // from an empty one
         let mut a = App::new("/p"); a.keys(&[TAB, ENTER, ENTER, DOWN, ENTER]); assert_eq!((a.songs, a.n.out()), (0, true)); a.key(B); assert_eq!((a.n.at(), a.n.out()), (Some(0), false)); a.key(ESC); assert_eq!((a.n.shelf, a.n.out()), (4, true));
+    }
+    #[test]
+    fn a_and_b_have_their_keys_and_volume_stays() {
+        let mut a = App::new("/p"); a.n.go(Page::Phones); assert_eq!(a.key(18), Do::Phones(18)); a.n.beside(Page::Ear);
+        for k in [28, 14, 19, 30, 48, 105, 106, 49] { assert_eq!(a.key(k), Do::Ear(k)); } assert_eq!(a.key(DOWN), Do::Nothing); assert!(matches!(a.key(31), Do::Volume(-1)) && matches!(a.key(16), Do::Play) && a.n.page == Page::Ear);
+        a.key(ESC); assert_eq!(a.n.page, Page::Phones);
     }
     #[test]
     fn the_window_over_the_player() {

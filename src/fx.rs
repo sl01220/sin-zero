@@ -164,6 +164,11 @@ impl Bi {
         };
         self.c = [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0];
     }
+    /// How much of the power at one frequency comes through: cos and sin of its step, and of the double.
+    pub fn power(&self, &[c1, s1, c2, s2]: &[f32; 4]) -> f32 {
+        let c = self.c;
+        ((c[0] + c[1] * c1 + c[2] * c2).powi(2) + (c[1] * s1 + c[2] * s2).powi(2)) / ((1.0 + c[3] * c1 + c[4] * c2).powi(2) + (c[3] * s1 + c[4] * s2).powi(2))
+    }
     #[cfg(test)]
     pub fn poles(&self) -> [f32; 2] { [self.c[3], self.c[4]] }
     /// A whole block, both sides side by side: the chip does the two in one step.

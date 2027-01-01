@@ -1,6 +1,6 @@
 //! Sin Zero: a music player with 3D sound for headphones.
 #![allow(dead_code)]
-mod buds; mod cover; mod dj; mod dsp; mod find; mod fx; mod gfx; mod intro; mod keylog; mod keys; mod link; mod last; mod lists; mod mind; mod mixer; mod moves; mod nav; mod phones; mod pic; mod player; mod radio; mod rank; mod screen; mod start; mod wire;
+mod buds; mod cover; mod dj; mod dsp; mod ear; mod find; mod fx; mod gfx; mod intro; mod keylog; mod keys; mod link; mod last; mod lists; mod mind; mod mixer; mod moves; mod nav; mod phones; mod pic; mod player; mod radio; mod rank; mod screen; mod start; mod wire;
 mod station; mod status; mod tone; mod ui;
 mod tube;
 #[path = "../spectrum/src/spectrum.rs"] mod spectrum;
@@ -406,6 +406,9 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
     // what of it was seen last, and when it is written
     let (mut mark, mut due, mut spot) = (None, None::<Instant>, sh.spot.load(Relaxed));
     let mut phones = phones::Phones::load(keep.join("phones")); *sh.tuning.lock().unwrap() = phones.tuning(); if phones.on.is_some() { sh.tunings.store(1, Relaxed); }
+    let tuned = |t: Option<Arc<phones::Tuning>>| { *sh.tuning.lock().unwrap() = t; sh.tunings.fetch_add(1, Relaxed); };
+    // a tuning is made by ear
+    let mut ear = None::<ear::Ear>;
     let worker = { let (s, l) = (sh.clone(), songs.clone()); std::thread::spawn(move || player::run(s, l, None)) };
     let mut nav = nav::Nav::default(); (nav.look, nav.tab, nav.test, nav.shelf) = (look, tab, test, shelves.from); if endless { nav.page = Page::Endless; }
     let mut seen = 0u32;
@@ -532,6 +535,8 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
         wire.tick(sh.set.get(fx::Id::Wire) == 1 && sh.test.load(Relaxed) == 0 && sang.is_some_and(|t| t.elapsed().as_secs() < 600), sh.playing.load(Relaxed));
         radios.tick(light.dark() && !typing && !far && sh.set.get(fx::Id::Saver) == 1, status::power);
         radio.tick(nav.page == Page::Radio && !typing, (far && sh.mind.on().is_none() && on_air(&sh)).then(|| sh.at.load(Relaxed)));
+        if behind && nav.page == Page::Ear { nav.beside(Page::Phones); }
+        if nav.page != Page::Ear && ear.take().is_some() { tuned(phones.tuning()); }
         if nav.page == Page::Phones { phones.open(); }
         nav.found = if nav.page == Page::Phones { phones.found() } else { radio.found() };
         if let Some(g) = tube.poll() { *sh.guest.lock().unwrap() = Some(g); sh.pick.store(GUEST, Relaxed); sh.playing.store(true, Relaxed); nav.go(Page::Player); glide = None; typing = false; tube.close(); }
@@ -578,6 +583,7 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
                 Page::Help => ui::help(cv, ink),
                 Page::Headset => ui::headset(cv, ink, wire.setup.as_ref(), wire.on()),
                 Page::Phones => ui::phones(cv, ink, &phones),
+                Page::Ear => if let Some(e) = &ear { ui::ear(cv, ink, e, playing); },
                 Page::Credits => ui::credits(cv, ink, nav.coin),
             }
         };
@@ -812,7 +818,10 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
                 Do::Window if live => { let (t, a) = radio.keep_on(); told_of = Some((t, a, Instant::now())); }
                 Do::Headset => if wire.skip() { nav.beside(Page::Settings); },
                 Do::Tune(k) => radio.key(k),
-                Do::Phones(k) => { phones.open(); if phones.key(k) { *sh.tuning.lock().unwrap() = phones.tuning(); sh.tunings.fetch_add(1, Relaxed); } }
+                Do::Phones(k) => { phones.open(); if phones.key(k) { tuned(phones.tuning()); } if std::mem::take(&mut phones.ask) { let e = ear::Ear::new(Instant::now().duration_since(born).as_nanos() as u32); tuned(Some(e.tuning())); ear = Some(e); nav.beside(Page::Ear); } }
+                Do::Ear(k) => if let Some(e) = &mut ear {
+                    if e.done() && matches!(k, 28 | 96) { if !e.flat() { phones.made(*e.vals()); } nav.beside(Page::Phones); } else if e.key(k, sh.playing.load(Relaxed)) { tuned(Some(e.tuning())); }
+                },
                 Do::Station(k) => if let Some(s) = radio.row(k) {
                     // the one that is heard already goes on
                     if !(live && sh.playing.load(Relaxed) && sh.guest.lock().unwrap().as_ref().is_some_and(|g| *g == s.guest())) { sh.mind.kind.store(0, Relaxed); tune!(s); sh.playing.store(true, Relaxed); }
@@ -1070,6 +1079,7 @@ fn shots(dir: &str, songs: &[String]) {
     for (k, x) in [(Id::Warm, 50), (Id::Bass, 6), (Id::Treble, 2), (Id::Shine, 20), (Id::Width, 120), (Id::Cross, 30), (Id::Preset, 2), (Id::Speed, 90), (Id::Pitch, -3), (Id::Link, 0), (Id::Night, 40), (Id::Even, 1), (Id::Gain, 3)] { s.put(k as usize, x); }
     for (n, t, k) in [("set-3d", 0, Id::Amount), ("set-eq", 1, Id::E8k), ("set-preset", 1, Id::Preset), ("set-tone", 2, Id::Warm), ("set-speed", 3, Id::Pitch), ("set-ears", 4, Id::Width), ("set-level", 5, Id::Gain), ("set-screen", 6, Id::Bright), ("set-accent", 6, Id::Accent), ("set-off", 6, Id::Dark), ("set-wire", 6, Id::Wire), ("set-stay", 6, Id::Stay), ("set-blend", 7, Id::Blend), ("set-trim", 7, Id::Trim)] { ui::settings(&mut c, i, &s, &mind::Mix::default(), t, k as usize, 2, 1, if t == 6 { "menu" } else { "audio" }); save(&c, n); }
     for (n, s, on) in [("headset-plug", wire::Setup::show(0, [0; 3], None, ""), false), ("headset-middle", wire::Setup::show(0, [0; 3], None, ""), true), ("headset-other", wire::Setup::show(0, [0; 3], None, "Trying the other kind of plug"), true), ("headset-half", wire::Setup::show(1, [0, 15755, 0], Some(1), ""), true), ("headset-same", wire::Setup::show(2, [0, 15755, 0], None, "Same as one before. Try the other one"), true), ("headset-done", wire::Setup::show(3, [15310, 15755, 12010], None, ""), true), ("headset-one", wire::Setup::show(3, [0, 15755, 0], None, ""), true)] { ui::headset(&mut c, i, Some(&s), on); save(&c, n); }
+    { let mut e = ear::Ear::new(4); ui::ear(&mut c, i, &e, false); save(&c, "ear-quiet"); ui::ear(&mut c, i, &e, true); save(&c, "ear-start"); e.key(28, true); ui::ear(&mut c, i, &e, true); save(&c, "ear-a"); e.key(48, true); ui::ear(&mut c, i, &e, true); save(&c, "ear-b"); for _ in 0..7 { e.key(48, true); e.key(28, true); } e.key(48, true); ui::ear(&mut c, i, &e, true); save(&c, "ear-last"); e.key(28, true); ui::ear(&mut c, i, &e, true); save(&c, "ear-check"); while !e.done() { e.key(48, true); e.key(28, true); } ui::ear(&mut c, i, &e, true); save(&c, "ear-done"); let mut e = ear::Ear::new(4); e.key(28, true); while !e.done() { e.key(48, true); e.key(49, true); } ui::ear(&mut c, i, &e, true); save(&c, "ear-flat"); }
     let mut p = phones::Phones::default(); p.open(); ui::phones(&mut c, i, &p); save(&c, "phones"); p.key(34); ui::phones(&mut c, i, &p); save(&c, "phones-find"); for k in [31, 24, 49, 21, 57, 17, 35] { p.key(k); } ui::phones(&mut c, i, &p); save(&c, "phones-typed"); p.key(108); p.key(108); p.key(28); ui::phones(&mut c, i, &p); save(&c, "phones-on"); p.key(1); ui::phones(&mut c, i, &p); save(&c, "phones-used"); p.key(34); for k in [44, 44, 16] { p.key(k); } ui::phones(&mut c, i, &p); save(&c, "phones-none");
     let t = |pick, on, hz, stage| ui::Testing { pick, on, hz, stage, low: 24, high: 17800, speaker: pick == 1, loud: pick != 3 };
     for (n, t) in [("tests", t(1, false, 0, 0)), ("test-sweep", t(1, true, 1240, 0)), ("test-hearing", t(0, true, 0, 0)), ("test-result", t(0, false, 0, 2)), ("test-result-speaker", ui::Testing { low: 0, speaker: true, ..t(0, false, 0, 2) }), ("test-bass-speaker", ui::Testing { speaker: true, ..t(3, true, 420, 0) })] { ui::tests(&mut c, i, &t); save(&c, n); }

@@ -837,6 +837,33 @@ pub fn headset(c: &mut Canvas, i: Ink, s: Option<&crate::wire::Setup>, on: bool)
     if one { c.mid(&F.j10, "press twice: next song, three times: back", 160.0, 125, i.accent); } else if !s.note.is_empty() { c.mid(&F.j10, s.note, 160.0, 125, LIT); }
     if s.done() { keys(c, 149, &[("ENTER", "done")], &[]); } else if s.step > 0 { keys(c, 149, &[("ENTER", "it has none")], &[]); }
 }
+/// A and B in turn, with the song that plays.
+pub fn ear(c: &mut Canvas, i: Ink, e: &crate::ear::Ear, plays: bool) {
+    use crate::ear::{CHECKS, PARTS, ROUNDS};
+    title(c, i, "TUNE BY EAR", &[("ESC", "cancel")]);
+    if !e.begun {
+        c.mid(&F.j15, if plays { "Use a song you know well" } else { "Play a song first" }, 160.0, 38, TEXT);
+        for (k, t) in ["You hear it in two ways, A and B.", "Pick the one that sounds better.", "It takes about 3 minutes."].iter().enumerate() { c.mid(&F.t14, t, 160.0, 66 + k as i32 * 21, TEXT); }
+        return if plays { keys(c, 149, &[("ENTER", "start"), ("S", ""), ("D", "volume")], &[]) } else { keys(c, 149, &[("Q", "play")], &[]) };
+    }
+    if e.done() {
+        let (won, lost) = e.score();
+        if e.flat() { c.mid(&F.j15, "No change needed", 160.0, 58, TEXT); c.mid(&F.t14, "You heard no difference.", 160.0, 86, TEXT); return keys(c, 149, &[("ENTER", "done"), ("R", "again")], &[]); }
+        for (k, (n, v)) in PARTS.iter().zip(e.vals()).enumerate() {
+            let y = 34 + k as i32 * 21; c.text(&F.t14, n, 12, y, TEXT); c.rect(90, y + 5, 150, 1, DULL); c.rect(165, y, 1, 11, TEXT); let w = (v.abs() * 12.0) as i32;
+            if w > 0 { c.rr(if *v > 0.0 { 166.0 } else { (165 - w) as f32 }, y as f32 + 1.0, w as f32, 9.0, 2.0, i.accent); } c.right(&F.t14, &if *v == 0.0 { "0".to_string() } else { format!("{v:+.0} dB") }, 308, y, TEXT);
+        }
+        let t = if won == CHECKS { "Blind check: you picked it every time".to_string() } else if won > lost { format!("Blind check: you picked it {won} of {CHECKS} times") } else if lost > won { "Blind check: you liked it better without".into() } else { "Blind check: no clear winner".into() };
+        c.text(&F.j10, &t, 12, 124, if won > lost { i.accent } else { LIT }); return keys(c, 149, &[("ENTER", "keep it"), ("R", "again")], &[]);
+    }
+    let (t, n) = match e.check() { Some(k) => ("Blind check".to_string(), format!("{} of {CHECKS}", k + 1)), None => (format!("Listen to the {}", PARTS[e.part()].to_lowercase()), format!("{} of {ROUNDS}", e.step() + 1)) };
+    c.text(&F.j15, &t, 12, 35, TEXT); c.right(&F.j10, &n, 308, 38, i.accent);
+    for k in 0..2 {
+        let (x, on) = (30 + k as i32 * 136, e.side == k); let mid = x as f32 + 62.0; if on { rim(c, x, 58, 124, 56, 7.0, 0.0, 2.0); } else { c.frame(x as f32, 58.0, 124.0, 56.0, 7.0, 1.0, if e.heard[k] { TEXT } else { i.accent }); }
+        c.mid(&F.j15, ["A", "B"][k], mid, 68, if on { LIT } else { TEXT }); c.mid(&F.j10, if on { if plays { "you hear this" } else { "paused" } } else if e.heard[k] { "heard" } else { "press to hear" }, mid, 93, if on { LIT } else { i.accent });
+    }
+    if e.both() { c.mid(&F.j10, "Is the one you hear now better?", 160.0, 125, TEXT); keys(c, 149, &[("ENTER", "better"), ("N", "same")], &[("DEL", "back")]); } else { c.mid(&F.j10, if e.side == 0 { "Now press B" } else { "Now press A" }, 160.0, 125, TEXT); keys(c, 149, &[("A", ""), ("B", "hear")], &[("DEL", "back")]); }
+}
 /// The correction for the user's headphones: which one is on, and all there are.
 pub fn phones(c: &mut Canvas, i: Ink, p: &crate::phones::Phones) {
     c.px.fill(BLACK); c.rect(4, 26, 312, 1, TEXT); let n = p.rows.len();
@@ -849,8 +876,8 @@ pub fn phones(c: &mut Canvas, i: Ink, p: &crate::phones::Phones) {
         let on = p.is_on(k); if on { dotted(c, &STAR, 12, y + 5, LIT); } c.text(&F.t14, &F.t14.fit(&F.clean(p.name(k)), 297 - 28), 28, y + 5, if on { LIT } else { TEXT });
     }
     if n > 0 { c.rect(313, 31, 1, 100, TEXT); c.rr(311.0, 31.0 + 86.0 * p.pick as f32 / (n - 1).max(1) as f32, 5.0, 14.0, 2.0, LIT); } else { c.mid(&F.t14, "Not in the list", 160.0, 76, TEXT); }
-    let t = if n == 0 { "Try fewer letters, or only the number" } else if p.is_on(p.pick) && p.on.is_some() { "On. ENTER turns it off, to hear the difference" } else { "Evens out the sound of your headphones" }; c.text(&F.j10, &F.j10.fit(t, 303), 8, 137, i.accent);
-    let mut k = vec![]; if n > 0 { k.push(("ENTER", if p.is_on(p.pick) && p.on.is_some() { "off" } else { "use" })); } if !p.seek { k.push(("G", "find")); } keys(c, 151, &k, &[("ESC", if p.seek || p.found() { "all" } else { "back" })]);
+    let t = if n == 0 { "Try fewer letters, or only the number" } else if p.is_on(p.pick) && p.on.is_some() { "On. ENTER turns it off, to hear the difference" } else if p.ear(p.pick) == Some(false) { "For headphones that are not in the list" } else { "Evens out the sound of your headphones" }; c.text(&F.j10, &F.j10.fit(t, 303), 8, 137, i.accent);
+    let mut k = vec![]; if n > 0 { k.push(("ENTER", if p.ear(p.pick) == Some(false) { "start" } else if p.is_on(p.pick) && p.on.is_some() { "off" } else { "use" })); } if !p.seek { k.push(("G", "find")); if p.ear(p.pick) != Some(false) { k.push(("E", "by ear")); } } keys(c, 151, &k, &[("ESC", if p.seek || p.found() { "all" } else { "back" })]);
 }
 pub fn radio(c: &mut Canvas, i: Ink, r: &crate::station::Radio, plays: &str) {
     c.px.fill(BLACK); c.rect(4, 26, 312, 1, TEXT); let n = r.rows.len();
