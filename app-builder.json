@@ -2,7 +2,7 @@
   "app_name": "Sin Zero",
   "package_name": "sin-zero",
   "bin_name": "sin-zero",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "description": "Music player with 3D headphone sound",
   "store": {
     "summary": "Music player with 3D headphone sound and endless music made on the device.",

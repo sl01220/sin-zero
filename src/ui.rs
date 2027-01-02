@@ -381,6 +381,17 @@ pub fn empty(c: &mut Canvas, i: Ink) {
     c.mid(&F.j10, "ESC to close", 160.0, 148, i.accent);
 }
 
+/// Songs that belong to another user: how many songs and folders, and what to run once. File: the script was written.
+pub fn locked(c: &mut Canvas, i: Ink, (songs, folders): (usize, usize), file: bool) {
+    title(c, i, "LOCKED SONGS", &[("ESC", "close")]);
+    let one = songs == 1 && folders == 0; let n = if folders > 0 || songs == 0 { "Some songs".into() } else if one { "1 song".into() } else { format!("{songs} songs") };
+    c.text(&F.t14, &format!("{n} {} to another user,", if one { "belongs" } else { "belong" }), 8, 31, TEXT); c.text(&F.t14, if one { "so Sin Zero can't open it." } else { "so Sin Zero can't open them." }, 8, 47, TEXT);
+    let mut line = |y: i32, t: &str, run: &str| { c.text(&F.j10, t, 9, y, i.accent); boxed(c, 8, y + 12, 304, 23); c.text(&F.t14, run, 16, y + 12 + (23 - F.t14.cap) / 2, LIT); };
+    if file { line(69, "Run this once in the Terminal", &format!("sh ~/{}", crate::locks::FILE)); }
+    line(if file { 110 } else { 80 }, if file { "or type this" } else { "Type this once in the Terminal" }, "sudo chown -R $USER: ~/Music/");
+    c.text(&F.j10, "Type your password, then reopen Sin Zero.", 9, if file { 153 } else { 126 }, TEXT);
+}
+
 // ---------- the main menu
 
 /// A name on the wheel. A folder of songs has their number below its name, and a sign while one of them plays. The word says

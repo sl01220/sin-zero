@@ -9,6 +9,7 @@ A music player for the M5Stack CardputerZero, with 3D sound for headphones and e
 ## What it does
 
 - **Plays your music** from `~/Music`, sorted into your folders, with search, and in playlists of your own. Every song is rated for sound quality and for how well it suits 3D.
+- **Locked songs:** songs that were copied with sudo belong to root, and the app can't open them. It says so, and writes `~/fix-music.sh`, which gives them back to you: run it once with `sh ~/fix-music.sh`. The app itself never needs root.
 - **Playlists:** Del on the player puts the song into a playlist. They are in the menu under SONGS, PLAYLISTS, and lie as `.m3u8` files in `~/.local/share/sin-zero/playlists`, so your own can be put there too: UTF-8, one song per line, its path below `~/Music`.
 - **Plays:** MP3, M4A, AAC, FLAC, ALAC, WAV, AIFF, OGG, OPUS, WMA, APE, WavPack, TTA, Musepack, DSD (DSF, DFF), AC3, M4B, MKA, WebM, and MP4 without a picture.
 - **Remembers:** the last song waits at the place where you left it. Q or Space goes on.

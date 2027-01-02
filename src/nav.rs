@@ -12,7 +12,7 @@ use crate::tone::TESTS;
 use crate::ui::{self, Ink, NAMES, PART, SHIFT, SIZE, Slide, TABS, line, next, silent, tab_rows, unused};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Page { Player, Menu, Songs, /** A name for a playlist is typed. */ Name, /** Internet radio. */ Radio, /** The correction for the user's headphones. */ Phones, /** One is made by listening. */ Ear, Settings, /** The buttons of a headset are shown to the app. */ Headset, Tests, Endless, Help, Credits }
+pub enum Page { Player, Menu, Songs, /** A name for a playlist is typed. */ Name, /** Internet radio. */ Radio, /** The correction for the user's headphones. */ Phones, /** One is made by listening. */ Ear, Settings, /** The buttons of a headset are shown to the app. */ Headset, Tests, Endless, Help, /** Songs that belong to another user, and how to get them back. */ Locked, Credits }
 /// What the app has to do. Settings and the ENDLESS mixer are changed right here, as both can be changed by anyone.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Do {
@@ -429,6 +429,7 @@ impl Nav {
                 }
             }
             Page::Help => match code { ESC => { self.back(); return Do::Nothing; } ENTER => return Do::Intro, _ => {} },
+            Page::Locked => if matches!(code, ESC | ENTER) { self.back(); return Do::Nothing; },
             Page::Credits => match code { ESC => { self.back(); return Do::Nothing; } ENTER => { if !held { self.coin = !self.coin; } return Do::Nothing; } _ => {} },
             Page::Menu => match code {
                 ESC | LEFT => { if !held { self.leave(); } return Do::Nothing; }
@@ -488,7 +489,7 @@ impl Nav {
     }
 }
 /// Where a page lies around the player: songs left, settings right, ENDLESS below, the tests and the help above.
-fn place(p: Page) -> (i32, i32) { match p { Page::Name | Page::Radio => (0, 1), Page::Phones => (1, 0), Page::Ear => (2, 0), Page::Menu | Page::Player => (0, 0), Page::Songs => (-1, 0), Page::Settings => (1, 0), Page::Headset => (2, 0), Page::Endless => (0, 1), Page::Tests | Page::Help | Page::Credits => (0, -1) } }
+fn place(p: Page) -> (i32, i32) { match p { Page::Name | Page::Radio => (0, 1), Page::Phones => (1, 0), Page::Ear => (2, 0), Page::Menu | Page::Player => (0, 0), Page::Songs => (-1, 0), Page::Settings => (1, 0), Page::Headset => (2, 0), Page::Endless => (0, 1), Page::Tests | Page::Help | Page::Locked | Page::Credits => (0, -1) } }
 /// The way from one page to the next.
 pub fn way(from: Page, to: Page) -> (i32, i32) {
     // what the menu opens comes from the right, where its names are

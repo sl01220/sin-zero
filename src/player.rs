@@ -278,12 +278,14 @@ fn leave_at(end: f64, sound: f64, trim: bool, blend: f64) -> Option<f64> {
 }
 /// Broken songs in a row before it stops: one or two are passed over, more mean that something is wrong with them all.
 const BROKEN: usize = 5;
+/// The user may not open it.
+pub const LOCKED: &str = "no permission";
 /// Why a file gives no sound, in words for the user.
 fn why(f: &str) -> &'static str {
     use std::io::ErrorKind::*;
     if f.contains('\u{fffd}') { return "bad file name"; }
     let mut b = vec![]; let r = std::fs::File::open(f).and_then(|f| f.take(65536).read_to_end(&mut b));
-    match r { Err(e) if e.kind() == PermissionDenied => "no permission", Err(e) if e.kind() == NotFound => "file is gone", Err(_) => "card error",
+    match r { Err(e) if e.kind() == PermissionDenied => LOCKED, Err(e) if e.kind() == NotFound => "file is gone", Err(_) => "card error",
         Ok(0) => "empty file", Ok(_) if b.iter().all(|v| *v == 0) => "broken file", Ok(_) => "not a music file" }
 }
 fn end(c: Option<Child>) { if let Some(mut c) = c { let _ = c.kill(); let _ = c.wait(); } }

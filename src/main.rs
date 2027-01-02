@@ -1,6 +1,6 @@
 //! Sin Zero: a music player with 3D sound for headphones.
 #![allow(dead_code)]
-mod buds; mod cover; mod dj; mod dsp; mod ear; mod find; mod fx; mod gfx; mod intro; mod keylog; mod keys; mod link; mod last; mod lists; mod mind; mod mixer; mod moves; mod nav; mod phones; mod pic; mod player; mod radio; mod rank; mod screen; mod start; mod wire;
+mod buds; mod cover; mod dj; mod dsp; mod ear; mod find; mod fx; mod gfx; mod intro; mod keylog; mod keys; mod link; mod last; mod lists; mod locks; mod mind; mod mixer; mod moves; mod nav; mod phones; mod pic; mod player; mod radio; mod rank; mod screen; mod start; mod wire;
 mod station; mod status; mod tone; mod ui;
 mod tube;
 #[path = "../spectrum/src/spectrum.rs"] mod spectrum;
@@ -42,12 +42,14 @@ fn find(dir: &std::path::Path, out: &mut Vec<String>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         // hidden ones are no songs: a Mac leaves one of a few bytes beside each file it copies, ._Name.mp3
         let p = e.path(); if e.file_name().as_encoded_bytes().starts_with(b".") { continue; }
-        if e.file_type().is_ok_and(|t| t.is_dir()) { find(&p, out); }
-        else if is_music(&p) { out.push(p.to_string_lossy().into_owned()); }
+        if e.file_type().is_ok_and(|t| t.is_dir()) { locks::open(&p, true); find(&p, out); }
+        // a locked one stays in the list, and says so when it is picked
+        else if is_kind(&p) && (!locks::open(&p, false) || is_music(&p)) { out.push(p.to_string_lossy().into_owned()); }
     }
 }
 /// The files that ffmpeg on the device can play. An mp4 only without a picture: with one it is a film.
 const KINDS: [&str; 22] = ["mp3", "m4a", "opus", "flac", "ogg", "wav", "webm", "aac", "aiff", "aif", "wma", "ape", "wv", "tta", "mpc", "dsf", "dff", "oga", "m4b", "mka", "ac3", "mp4"];
+fn is_kind(p: &std::path::Path) -> bool { p.extension().is_some_and(|x| KINDS.iter().any(|k| x.eq_ignore_ascii_case(k))) }
 fn is_music(p: &std::path::Path) -> bool { p.extension().and_then(|x| KINDS.iter().find(|k| x.eq_ignore_ascii_case(k))).is_some_and(|k| *k != "mp4" || only_sound(p) == Some(true)) }
 /// Goes through the boxes of an mp4 and looks at what its tracks are. Only the table of contents is read, not the sound.
 fn only_sound(p: &std::path::Path) -> Option<bool> {
@@ -72,7 +74,7 @@ fn folder(s: &str) -> String { std::path::Path::new(s).parent().and_then(|p| p.f
 /// Reads it, and tells how far it is: 0 to 1000.
 fn library(home: &std::path::Path, keep: &std::path::Path, done: &AtomicU32) -> Library {
     let mut songs = vec![];
-    find(&home.join("Music"), &mut songs);
+    locks::open(&home.join("Music"), true); find(&home.join("Music"), &mut songs);
     songs.sort_by_cached_key(|s| s.to_lowercase());
     done.store(250, Relaxed);
     let known = std::fs::read_to_string(keep.join("songs.tsv")).map_or_else(|_| Default::default(), |t| rank::load(&t));
@@ -339,8 +341,10 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
     let Ok((Library { songs, folders, dates, known }, (before, was_mute))) = reader.join() else { die("can't read the music") };
     lap("songs read");
     let root = home.join("Music/").to_string_lossy().into_owned();
+    // songs that belong to somebody else: a script for the user, and a page that tells of it once the player stands there
+    let shut = (locks::SONGS.load(Relaxed), locks::FOLDERS.load(Relaxed)); let mut tell = shut != (0, 0); let mut script = tell && locks::write(home); if !tell { locks::tidy(home); }
     if songs.len() == 0 {
-        ui::empty(&mut cv, ui::Ink { accent: accent(), part: 0.0, way: 0 }); sc.show(&cv);
+        let ink = ui::Ink { accent: accent(), part: 0.0, way: 0 }; if tell { ui::locked(&mut cv, ink, shut, script); } else { ui::empty(&mut cv, ink); } sc.show(&cv);
         while !STOP.load(Relaxed) { if keys(kb, &mut board, 1000, [-1; 3]).is_none_or(|k| k.iter().any(|k| *k == (1, 1))) { break; } }
         if let Some(v) = before { set_volume(v); }
         return;
@@ -555,7 +559,8 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
         if due.is_some_and(|d| Instant::now() >= d) { due = None; if last.is_some() || playing { last = Some(now_on(&sh, &songs, &shelves, last.take())); pen.write(last.as_ref().unwrap()); } }
         if lists.failed.swap(false, Relaxed) { nav.say("the playlist could not be saved".into()); told_of = Some(("NOT SAVED".into(), "the playlist".into(), Instant::now())); }
         // a song without sound says why, a little longer than other messages; which one it is stands on the screen or is named
-        if let Some((n, w)) = sh.bad.lock().unwrap().take() { told_of = Some((if n == sh.song.load(Relaxed) && !playing { "CAN'T PLAY".into() } else { "SKIPPED ONE".into() }, w.into(), Instant::now() + std::time::Duration::from_millis(3200))); }
+        if let Some((n, w)) = sh.bad.lock().unwrap().take() { if w == player::LOCKED && n == sh.song.load(Relaxed) && !playing { tell = true; script = locks::write(home); } told_of = Some((if n == sh.song.load(Relaxed) && !playing { "CAN'T PLAY".into() } else { "SKIPPED ONE".into() }, w.into(), Instant::now() + std::time::Duration::from_millis(3200))); }
+        if tell && !dark && !typing && !nav.typing() && open.is_none() && close.is_none() { tell = false; nav.go(Page::Locked); }
         sh.mute.store(mute, Relaxed);
         // while a song loads the look runs in a loop, unless there is no sound at all
         forms.busy = playing && sh.loading.load(Relaxed) && !sh.dead.load(Relaxed);
@@ -584,6 +589,7 @@ fn app(sh: Arc<Shared>, home: &std::path::Path, keep: &std::path::Path, endless:
                 Page::Tests => { let t = sh.test.load(Relaxed) != 0; let stage = if nav.test == 0 && t { sh.stage.load(Relaxed) } else { 0 }; ui::tests(cv, ink, &ui::Testing { pick: nav.test, on: t && stage != 2, hz: sh.hz.load(Relaxed), stage, low: sh.low.load(Relaxed), high: sh.high.load(Relaxed), speaker: sh.speaker.load(Relaxed), loud: !mute && vol > 0 }); }
                 Page::Endless => ui::mind(cv, ink, &sh.mind, nav.row, &nav.slide, playing),
                 Page::Help => ui::help(cv, ink),
+                Page::Locked => ui::locked(cv, ink, shut, script),
                 Page::Headset => ui::headset(cv, ink, wire.setup.as_ref(), wire.on()),
                 Page::Phones => ui::phones(cv, ink, &phones),
                 Page::Ear => if let Some(e) = &ear { ui::ear(cv, ink, e, playing); },
@@ -1096,6 +1102,7 @@ fn shots(dir: &str, songs: &[String]) {
     ui::settings(&mut c, i, &s, &mind::Mix::default(), 0, ui::SIZE, 2, 1, "audio"); save(&c, "set-size"); ui::player(&mut c, &ui::View { hint: true, look: Look::Lines, ..v.clone() }); save(&c, "x-hint-lines");
     shot_lists(&mut c, i, &v, &r, &save, &mut l);
     shot_radio(&mut c, i, &v, &save);
+    assert!(F.j10.width("Type your password, then reopen Sin Zero.") < 304); for (n, s, f) in [("locked", (13, 0), true), ("locked-one", (1, 0), false), ("locked-folder", (0, 2), true)] { ui::locked(&mut c, i, s, f); save(&c, n); }
     ui::empty(&mut c, i); save(&c, "x-empty"); c.px.fill(BLACK); ui::loading(&mut c, 0.42); save(&c, "x-loading");
 }
 /// The radio: its page, and a station on the player in each look.
